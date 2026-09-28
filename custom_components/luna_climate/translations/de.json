@@ -19,6 +19,7 @@
           "edit_zone": "Zone bearbeiten",
           "remove_zone": "Zone entfernen",
           "presence": "Zuhause & abwesend",
+          "precomfort": "Vorheiz-Geofence",
           "workday": "Arbeitstage"
         }
       },
@@ -81,6 +82,18 @@
           "workday_entity": "Ein Binärsensor oder Input Boolean, der an einem Arbeitstag an ist, z. B. die Workday-Integration.",
           "workday_offset": "Ein Sensor für den Folgetag (Workday mit days_offset: 1) meldet am Freitag, dass Samstag frei ist. Luna merkt sich, was er am Vortag gemeldet hat, damit am Freitag noch der Arbeitstag-Zeitplan läuft."
         }
+      },
+      "precomfort": {
+        "title": "Vorheiz-Geofence",
+        "description": "Betritt eine dieser Personen die Zone von außen, während niemand zu Hause ist, startet das Vorheizen: Jede Zone, die Abwesenheit folgt, kehrt zu ihrem Zeitplan zurück, damit es bei der Ankunft warm ist. Von zu Hause kommend (beim Wegfahren) zählt nicht. Kommt niemand an, endet das Vorheizen nach der Vorheiz-Zeit.",
+        "data": {
+          "precomfort_zone": "Zone",
+          "precomfort_persons": "Personen"
+        },
+        "data_description": {
+          "precomfort_zone": "Eine Zone um das Zuhause, größer als die Heimzone, zum Beispiel ein paar Kilometer.",
+          "precomfort_persons": "Wessen Ankunft das Haus aufheizen soll."
+        }
       }
     },
     "error": {
@@ -131,6 +144,9 @@
           "workday": "Arbeitstag",
           "free": "Freier Tag"
         }
+      },
+      "heating_today": {
+        "name": "Heizdauer heute"
       }
     },
     "binary_sensor": {

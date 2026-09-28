@@ -58,6 +58,8 @@ class LunaHome(LunaGlobalEntity, BinarySensorEntity):
             "luna_presence_entities": list(self.engine.presence_entities),
             "luna_precomfort_active": self.engine.precomfort_active,
             "luna_precomfort_until": until.isoformat() if until else None,
+            "luna_precomfort_zone": self.engine.precomfort_zone,
+            "luna_precomfort_persons": list(self.engine.precomfort_persons),
         }
 
 

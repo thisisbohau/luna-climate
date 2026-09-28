@@ -123,6 +123,8 @@ class LunaZoneClimate(LunaZoneEntity, ClimateEntity):
             "luna_day_type": self.engine.day_type(dt_util.now().date()),
             "luna_battery_low": self.engine.battery_low(self.zone.zone_id),
             "luna_battery_count": len(self.engine.battery_status(self.zone.zone_id)),
+            "luna_heating_today": self.engine.history.today_hours(self.zone.zone_id),
+            "luna_heating_average": self.engine.history.average_hours(self.zone.zone_id),
         }
         if resolved.block is not None:
             attrs["luna_block_start"] = resolved.block.start.isoformat()

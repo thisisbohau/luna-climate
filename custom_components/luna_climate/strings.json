@@ -19,6 +19,7 @@
           "edit_zone": "Edit a zone",
           "remove_zone": "Remove a zone",
           "presence": "Home & away",
+          "precomfort": "Precomfort geofence",
           "workday": "Workdays"
         }
       },
@@ -81,6 +82,18 @@
           "workday_entity": "A binary sensor or input boolean that is on for a workday, such as the Workday integration.",
           "workday_offset": "A sensor set up for the next day (Workday with days_offset: 1) says on Friday that Saturday is free. Luna remembers what it said the day before, so Friday still runs the workday schedule."
         }
+      },
+      "precomfort": {
+        "title": "Precomfort geofence",
+        "description": "When one of these people enters the zone from outside while nobody is home, precomfort starts: every zone that follows away goes back to its schedule, so the house is warm on arrival. Coming from home (leaving) does not count. If nobody arrives, precomfort ends after the precomfort timeout.",
+        "data": {
+          "precomfort_zone": "Zone",
+          "precomfort_persons": "People"
+        },
+        "data_description": {
+          "precomfort_zone": "A zone around home, larger than the home zone, for example a few kilometres.",
+          "precomfort_persons": "Whose arrival should warm the house."
+        }
       }
     },
     "error": {
@@ -131,6 +144,9 @@
           "workday": "Workday",
           "free": "Free day"
         }
+      },
+      "heating_today": {
+        "name": "Heating today"
       }
     },
     "binary_sensor": {

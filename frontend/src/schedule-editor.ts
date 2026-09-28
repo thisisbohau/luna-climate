@@ -12,6 +12,8 @@
  * - The panel under the bar sets the selected block's value (off, a
  *   temperature, or max) and exact times, and splits or removes it.
  * - "Copy to …" replaces the other schedule with this one.
+ * - "Copy to zones" writes this zone's schedules into other zones, once.
+ *   The zones stay independent; nothing is linked.
  *
  * Nothing is sent until Save, which fires `schedule-save` with the stored
  * format. `schedule-cancel` asks the host to drop the edits.
@@ -72,12 +74,17 @@ export class LunaScheduleEditor extends LitElement {
   @property({ attribute: false }) data?: ScheduleData;
   @property({ type: Boolean }) busy = false;
   @property({ attribute: false }) error?: string;
+  /** The zone being edited, left out of "Copy to zones". */
+  @property({ attribute: false }) zoneId?: string;
 
   @state() private plan: Plan = { workday: [], free: [] };
   @state() private original: Plan = { workday: [], free: [] };
   @state() private kind: DayType = "workday";
   @state() private selected: Selection;
   @state() private copying = false;
+  @state() private copyingZones = false;
+  @state() private zoneTargets = new Set<string>();
+  @state() private copyScope: DayType | "both" = "both";
   private kindChosen = false;
   @state() private dragging?: number;
   /** Bar width in px, so labels only show where they fit. */
@@ -388,14 +395,27 @@ export class LunaScheduleEditor extends LitElement {
           ?disabled=${!blocks.length}
           @click=${() => {
             this.copying = !this.copying;
+            this.copyingZones = false;
             this.selected = undefined;
           }}
         >
           <ha-icon icon="mdi:content-copy"></ha-icon>${this.L("copy_to_type", { type: this.typeName(otherType(this.kind)) })}
         </button>
+        <button
+          type="button"
+          class="tool ${this.copyingZones ? "on" : ""}"
+          ?disabled=${!this.otherZones().length}
+          @click=${() => {
+            this.copyingZones = !this.copyingZones;
+            this.copying = false;
+            this.selected = undefined;
+          }}
+        >
+          <ha-icon icon="mdi:content-duplicate"></ha-icon>${this.L("copy_to_zones")}
+        </button>
       </div>
 
-      ${this.copying ? this.renderCopy() : this.renderPanel(carry)}
+      ${this.copyingZones ? this.renderCopyZones() : this.copying ? this.renderCopy() : this.renderPanel(carry)}
 
       ${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}
 
@@ -408,6 +428,70 @@ export class LunaScheduleEditor extends LitElement {
         </button>
       </div>
     `;
+  }
+
+  /** Every other Luna zone, by name. */
+  private otherZones(): Array<{ id: string; name: string }> {
+    const states = this.hass?.states ?? {};
+    return Object.values(states)
+      .filter((s) => s.attributes.luna_zone_id !== undefined && s.attributes.luna_zone_id !== this.zoneId)
+      .map((s) => ({ id: String(s.attributes.luna_zone_id), name: String(s.attributes.luna_zone_name ?? s.entity_id) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  private toggleZoneTarget(id: string): void {
+    const next = new Set(this.zoneTargets);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    this.zoneTargets = next;
+  }
+
+  private applyCopyZones(): void {
+    const all = fromPlan(this.plan);
+    const schedules = this.copyScope === "both" ? all : { [this.copyScope]: all[this.copyScope] };
+    fireEvent(this, "schedule-copy", { zoneIds: [...this.zoneTargets], schedules });
+    this.copyingZones = false;
+    this.zoneTargets = new Set();
+    haptic("success");
+  }
+
+  private renderCopyZones() {
+    const scopes: Array<DayType | "both"> = ["both", "workday", "free"];
+    return html`<div class="panel">
+      <div class="panel-title">${this.L("copy_to_zones")}</div>
+      <div class="targets" role="group" aria-label=${this.L("copy_to_zones")}>
+        ${this.otherZones().map(
+          (z) => html`<button
+            type="button"
+            class="chip ${this.zoneTargets.has(z.id) ? "active" : ""}"
+            aria-pressed=${this.zoneTargets.has(z.id) ? "true" : "false"}
+            @click=${() => this.toggleZoneTarget(z.id)}
+          >
+            ${z.name}
+          </button>`,
+        )}
+      </div>
+      <div class="scope" role="radiogroup" aria-label=${this.L("schedule")}>
+        ${scopes.map(
+          (sc) => html`<button
+            type="button"
+            role="radio"
+            class=${this.copyScope === sc ? "active" : ""}
+            aria-checked=${this.copyScope === sc ? "true" : "false"}
+            @click=${() => (this.copyScope = sc)}
+          >
+            ${sc === "both" ? this.L("both_schedules") : this.typeName(sc)}
+          </button>`,
+        )}
+      </div>
+      <div class="hint">${this.L(this.dirty ? "copy_zones_hint_unsaved" : "copy_zones_hint")}</div>
+      <div class="row end">
+        <button type="button" class="ghost" @click=${() => (this.copyingZones = false)}>${this.L("cancel")}</button>
+        <button type="button" class="primary" ?disabled=${!this.zoneTargets.size} @click=${this.applyCopyZones}>
+          ${this.zoneTargets.size ? this.L("copy_n", { n: this.zoneTargets.size }) : this.L("copy")}
+        </button>
+      </div>
+    </div>`;
   }
 
   private renderCopy() {
@@ -605,6 +689,64 @@ export class LunaScheduleEditor extends LitElement {
       font-weight: 600;
       background: var(--primary-color);
       color: var(--text-primary-color, #fff);
+    }
+
+    .panel-title {
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 8px;
+    }
+    .targets {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .chip {
+      all: unset;
+      box-sizing: border-box;
+      height: 34px;
+      padding: 0 12px;
+      border-radius: 17px;
+      display: inline-flex;
+      align-items: center;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary-text-color) 20%, transparent);
+      color: var(--secondary-text-color);
+    }
+    .chip.active {
+      background: var(--primary-text-color);
+      color: var(--card-background-color, #fff);
+      box-shadow: none;
+    }
+    .chip:focus-visible,
+    .scope button:focus-visible {
+      outline: 2px solid var(--primary-color);
+      outline-offset: 2px;
+    }
+    .scope {
+      display: flex;
+      width: fit-content;
+      padding: 3px;
+      border-radius: 10px;
+      background: color-mix(in srgb, var(--primary-text-color) 8%, transparent);
+      margin-bottom: 10px;
+    }
+    .scope button {
+      all: unset;
+      padding: 5px 11px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--secondary-text-color);
+      cursor: pointer;
+    }
+    .scope button.active {
+      background: var(--ha-card-background, var(--card-background-color, #fff));
+      color: var(--primary-text-color);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
     }
 
     .bar-wrap {

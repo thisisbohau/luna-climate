@@ -1,6 +1,9 @@
 {
   "domain": "luna_climate",
   "name": "Luna Climate",
+  "after_dependencies": [
+    "recorder"
+  ],
   "codeowners": [
     "@thisisbohau"
   ],
@@ -16,5 +19,5 @@
   "issue_tracker": "https://github.com/thisisbohau/luna-climate/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.5.0"
+  "version": "0.6.1"
 }

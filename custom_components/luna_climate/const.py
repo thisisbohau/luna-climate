@@ -32,6 +32,10 @@ CONF_WORKDAY_ENTITY: Final = "workday_entity"
 CONF_WORKDAY_OFFSET: Final = "workday_offset"
 WORKDAY_TOMORROW: Final = "tomorrow"
 WORKDAY_TODAY: Final = "today"
+#: A zone (geofence) around home; one of these people entering it from
+#: outside starts precomfort, as if the start_precomfort service was called.
+CONF_PRECOMFORT_ZONE: Final = "precomfort_zone"
+CONF_PRECOMFORT_PERSONS: Final = "precomfort_persons"
 
 # --- runtime settings (stored in the Store, editable via entities) --------
 

@@ -586,7 +586,8 @@ async def test_unload(hass: HomeAssistant, house) -> None:
 
 async def test_old_per_zone_presence_is_migrated(hass: HomeAssistant, house) -> None:
     """1.1 entries move presence to the household list without changing behaviour."""
-    assert house.minor_version == 3
+    assert house.minor_version == 4
+    assert house.options["precomfort_zone"] is None
     assert house.options["workday_entity"] is None
     assert house.options["workday_offset"] == "tomorrow"
     assert house.options["presence_entities"] == [
@@ -860,7 +861,7 @@ async def test_upgrade_from_weekday_schedules(hass: HomeAssistant, hass_storage,
 
     for entity_id in old_ids:
         assert registry.async_get(entity_id) is None, entity_id
-    assert entry.minor_version == 3
+    assert entry.minor_version == 4
 
     response = await call(hass, "get_schedule", {"entity_id": "climate.luna_wohnzimmer"}, return_response=True)
     assert response["schedules"]["climate.luna_wohnzimmer"] == {
@@ -876,3 +877,145 @@ async def test_upgrade_from_weekday_schedules(hass: HomeAssistant, hass_storage,
     assert "schedule" not in saved["zones"]["wz"]
     assert "night_mode" not in saved["zones"]["wz"]
     assert "night_start" not in saved["global"]
+
+
+# -- precomfort geofence ---------------------------------------------------
+
+
+async def test_precomfort_geofence(hass: HomeAssistant, house, freezer) -> None:
+    """Entering the geofence from outside warms the house; leaving through it does not."""
+    hass.states.async_set("zone.umgebung", "0", {"friendly_name": "Umgebung", "radius": 5000})
+    hass.states.async_set("person.david", "not_home")
+    hass.states.async_set("person.guest", "not_home")
+    hass.config_entries.async_update_entry(
+        house,
+        options={
+            **house.options,
+            "presence_entities": ["person.david"],
+            "precomfort_zone": "zone.umgebung",
+            "precomfort_persons": ["person.david"],
+        },
+    )
+    await hass.async_block_till_done()
+    home = "binary_sensor.luna_climate_home"
+
+    await goto(hass, freezer, "17:05")
+    assert attr(hass, WZ, "luna_source") == "away"
+    assert trv(hass) == ("heat", 16.0)
+
+    # Someone not on the list: nothing.
+    hass.states.async_set("person.guest", "Umgebung")
+    await goto(hass, freezer, "17:06")
+    assert attr(hass, WZ, "luna_precomfort_active") is False
+
+    # David drives into the geofence: precomfort, schedule again.
+    hass.states.async_set("person.david", "Umgebung")
+    await goto(hass, freezer, "17:07")
+    assert attr(hass, WZ, "luna_precomfort_active") is True
+    assert trv(hass) == ("heat", 21.5)
+    assert attr(hass, home, "luna_precomfort_zone") == "zone.umgebung"
+
+    # Arrives: precomfort has done its job.
+    hass.states.async_set("person.david", "home")
+    await goto(hass, freezer, "17:10")
+    assert attr(hass, WZ, "luna_precomfort_active") is False
+    assert attr(hass, WZ, "luna_source") == "schedule"
+
+    # Leaves again, crossing the geofence on the way out: no precomfort.
+    hass.states.async_set("person.david", "Umgebung")
+    await goto(hass, freezer, "18:00")
+    assert attr(hass, WZ, "luna_precomfort_active") is False
+    assert attr(hass, WZ, "luna_source") == "away"
+    assert trv(hass) == ("heat", 16.0)
+
+    hass.states.async_set("person.david", "not_home")
+    await goto(hass, freezer, "19:00")
+    # Zone names match regardless of case, as Home Assistant does.
+    hass.states.async_set("person.david", "umgebung")
+    await goto(hass, freezer, "19:30")
+    assert attr(hass, WZ, "luna_precomfort_active") is True
+
+
+async def test_geofence_does_nothing_while_someone_is_home(hass: HomeAssistant, house, freezer) -> None:
+    """With the house occupied there is nothing to pre-warm."""
+    hass.states.async_set("zone.umgebung", "0", {"friendly_name": "Umgebung"})
+    hass.states.async_set("person.david", "not_home")
+    hass.config_entries.async_update_entry(
+        house,
+        options={**house.options, "precomfort_zone": "zone.umgebung", "precomfort_persons": ["person.david"]},
+    )
+    await hass.async_block_till_done()
+    await goto(hass, freezer, "17:05")
+    assert hass.states.get("binary_sensor.luna_climate_home").state == "on"  # David's toggle is on
+    hass.states.async_set("person.david", "Umgebung")
+    await goto(hass, freezer, "17:06")
+    assert attr(hass, WZ, "luna_precomfort_active") is False
+
+
+# -- heating time and history ------------------------------------------------
+
+
+async def test_heating_time_is_counted(hass: HomeAssistant, house, freezer) -> None:
+    """Heating hours per day and the daily average."""
+    today = "sensor.luna_wohnzimmer_heating_today"
+    await goto(hass, freezer, "06:00")
+    assert attr(hass, TRV, "hvac_action") == "heating"
+    assert attr(hass, WZ, "hvac_action") == "heating"
+    await goto(hass, freezer, "07:00")
+    assert float(hass.states.get(today).state) == pytest.approx(1.0, abs=0.05)
+    await goto(hass, freezer, "08:30")  # off block
+    await goto(hass, freezer, "09:00")
+    hours = float(hass.states.get(today).state)
+    assert hours == pytest.approx(2.5, abs=0.05)
+    assert attr(hass, WZ, "luna_heating_today") == pytest.approx(2.5, abs=0.05)
+    # No completed day yet, so no average.
+    assert attr(hass, today, "luna_average_hours") is None
+
+    # Survives a reload.
+    assert await hass.config_entries.async_reload(house.entry_id)
+    await hass.async_block_till_done()
+    assert float(hass.states.get(today).state) == pytest.approx(2.5, abs=0.05)
+
+    # The next day it becomes the average, and today starts at zero.
+    await goto(hass, freezer, "00:10", day=24)
+    assert float(hass.states.get(today).state) == 0.0
+    assert attr(hass, today, "luna_average_hours") == pytest.approx(2.5, abs=0.05)
+    assert attr(hass, today, "luna_days")["2026-09-23"] == pytest.approx(2.5, abs=0.05)
+    assert attr(hass, today, "luna_days")["2026-09-22"] is None  # not tracked: not averaged
+
+
+async def test_heating_across_midnight_is_split(hass: HomeAssistant, house, freezer) -> None:
+    """An evening that heats past midnight counts on both days."""
+    await call(hass, "set_target", {"entity_id": WZ, "value": 23})
+    await goto(hass, freezer, "23:30")
+    await goto(hass, freezer, "00:30", day=24)
+    today = "sensor.luna_wohnzimmer_heating_today"
+    assert float(hass.states.get(today).state) == pytest.approx(0.5, abs=0.05)
+    assert attr(hass, today, "luna_days")["2026-09-23"] >= 0.5
+
+
+async def test_history_websocket(hass: HomeAssistant, house, freezer, hass_ws_client) -> None:
+    """Five-minute samples and heating time for the overview card."""
+    await goto(hass, freezer, "05:56")
+    await goto(hass, freezer, "06:00")
+    await goto(hass, freezer, "06:03")
+    # Connect after moving the clock: jumping it trips the socket heartbeat.
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": "luna_climate/history", "hours": 2})
+    msg = await client.receive_json()
+    assert msg["success"]
+    assert msg["result"]["step"] == 300
+    zones = {z["zone_id"]: z for z in msg["result"]["zones"]}
+    samples = zones["wz"]["samples"]
+    by_time = {row[0]: row[1:] for row in samples}
+    assert all(ts % 300 == 0 for ts in by_time)
+    # 05:50 bucket: last night's 18.0 block, 19.0 measured, not heating.
+    assert by_time[int(local("05:50").timestamp())] == [19.0, 18.0, 0]
+    # 06:00 bucket: the 21.0 block, and the valve heating.
+    assert by_time[int(local("06:00").timestamp())] == [19.0, 21.0, 1]
+    assert zones["wz"]["heating"]["today"] >= 0
+    assert zones["bad"]["name"] == "Bad"
+
+    await client.send_json_auto_id({"type": "luna_climate/history", "hours": 100})
+    msg = await client.receive_json()
+    assert not msg["success"]  # more than the 48 hours kept

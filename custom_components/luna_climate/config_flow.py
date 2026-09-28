@@ -30,6 +30,8 @@ from .const import (
     CONF_HUMIDITY_SENSORS,
     CONF_LINKED_DEVICES,
     CONF_NAME,
+    CONF_PRECOMFORT_PERSONS,
+    CONF_PRECOMFORT_ZONE,
     CONF_PRESENCE_ENTITIES,
     CONF_TEMP_SENSORS,
     CONF_THERMOSTATS,
@@ -97,7 +99,7 @@ class LunaConfigFlow(ConfigFlow, domain=DOMAIN):
     """Create the single Luna Climate hub entry."""
 
     VERSION = 1
-    MINOR_VERSION = 3
+    MINOR_VERSION = 4
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -115,6 +117,8 @@ class LunaConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_PRESENCE_ENTITIES: [],
                 CONF_WORKDAY_ENTITY: None,
                 CONF_WORKDAY_OFFSET: WORKDAY_TOMORROW,
+                CONF_PRECOMFORT_ZONE: None,
+                CONF_PRECOMFORT_PERSONS: [],
             },
         )
 
@@ -159,7 +163,7 @@ class LunaOptionsFlow(OptionsFlow):
         menu = ["add_zone"]
         if self._zones:
             menu += ["edit_zone", "remove_zone"]
-        menu += ["presence", "workday"]
+        menu += ["presence", "precomfort", "workday"]
         return self.async_show_menu(step_id="init", menu_options=menu)
 
     # -- presence ---------------------------------------------------------
@@ -184,6 +188,45 @@ class LunaOptionsFlow(OptionsFlow):
             data_schema=self.add_suggested_values_to_schema(
                 schema, {CONF_PRESENCE_ENTITIES: self._presence}
             ),
+        )
+
+    # -- precomfort -------------------------------------------------------
+
+    async def async_step_precomfort(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Pick the geofence that starts precomfort, and whose arrival counts.
+
+        When one of the chosen people enters the zone from outside while
+        nobody is home, precomfort starts, just like the service. Leave the
+        zone empty to only use the service.
+        """
+        options = self.config_entry.options
+        if user_input is not None:
+            return await self._async_save(
+                **{
+                    CONF_PRECOMFORT_ZONE: user_input.get(CONF_PRECOMFORT_ZONE) or None,
+                    CONF_PRECOMFORT_PERSONS: list(user_input.get(CONF_PRECOMFORT_PERSONS) or []),
+                }
+            )
+        schema = vol.Schema(
+            {
+                vol.Optional(CONF_PRECOMFORT_ZONE): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="zone")
+                ),
+                vol.Optional(CONF_PRECOMFORT_PERSONS, default=[]): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="person", multiple=True)
+                ),
+            }
+        )
+        suggested: dict[str, Any] = {
+            CONF_PRECOMFORT_PERSONS: list(options.get(CONF_PRECOMFORT_PERSONS, []))
+        }
+        if options.get(CONF_PRECOMFORT_ZONE):
+            suggested[CONF_PRECOMFORT_ZONE] = options[CONF_PRECOMFORT_ZONE]
+        return self.async_show_form(
+            step_id="precomfort",
+            data_schema=self.add_suggested_values_to_schema(schema, suggested),
         )
 
     # -- workday ----------------------------------------------------------

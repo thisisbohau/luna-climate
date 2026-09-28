@@ -179,6 +179,25 @@ export class LunaZoneDialog extends LitElement {
     }
   }
 
+  /** One-time copy of this zone's schedules into other zones. */
+  private async onCopy(ev: CustomEvent<{ zoneIds: string[]; schedules: Partial<Schedules> }>): Promise<void> {
+    if (!this.hass) return;
+    this.saving = true;
+    this.error = undefined;
+    let done = 0;
+    try {
+      for (const zoneId of ev.detail.zoneIds) {
+        await this.hass.callWS({ type: "luna_climate/schedule/set", zone_id: zoneId, schedules: ev.detail.schedules });
+        done += 1;
+      }
+      this.showToast(this.L("copied_n", { n: done }));
+    } catch (err) {
+      this.error = String((err as { message?: string })?.message ?? err);
+    } finally {
+      this.saving = false;
+    }
+  }
+
   private showToast(text: string): void {
     this.toast = text;
     window.clearTimeout(this.toastTimer);
@@ -284,7 +303,9 @@ export class LunaZoneDialog extends LitElement {
             .data=${this.schedule}
             .busy=${this.saving}
             .error=${this.error}
+            .zoneId=${stateObj?.attributes.luna_zone_id}
             @schedule-save=${this.onSave}
+            @schedule-copy=${this.onCopy}
           ></luna-schedule-editor>
         </div>
 
@@ -327,6 +348,13 @@ export class LunaZoneDialog extends LitElement {
         ${stat("target", formatTemp(zone.value, hass))}
         ${zone.humidity !== undefined ? stat("humidity", formatHumidity(zone.humidity, hass), "mdi:water-percent") : nothing}
         ${stat("mode", L(SOURCE_LABEL[zone.source] ?? "schedule"))}
+        ${this.stateObj?.attributes.luna_heating_average != null || this.stateObj?.attributes.luna_heating_today != null
+          ? stat(
+              this.stateObj?.attributes.luna_heating_average != null ? "heating_avg" : "heating_today_short",
+              `${Number(this.stateObj?.attributes.luna_heating_average ?? this.stateObj?.attributes.luna_heating_today).toLocaleString(hass.locale?.language ?? "en", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} h`,
+              "mdi:fire-circle",
+            )
+          : nothing}
       </section>
 
       <section class="actions">

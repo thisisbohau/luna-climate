@@ -7,12 +7,14 @@ card has one call that returns everything it needs to render a zone.
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.util import dt as dt_util
 
 from .const import (
     DOMAIN,
@@ -28,12 +30,14 @@ from .const import (
     VALUE_OFF,
 )
 from .engine import LunaEngine
+from .history import KEEP_SAMPLES, SAMPLE_SECONDS
 from .schedule import DAY_TYPES, ScheduleError
 
 WS_ZONES = f"{DOMAIN}/zones"
 WS_GET_SCHEDULE = f"{DOMAIN}/schedule/get"
 WS_SET_SCHEDULE = f"{DOMAIN}/schedule/set"
 WS_SUBSCRIBE_UI = f"{DOMAIN}/subscribe_ui"
+WS_HISTORY = f"{DOMAIN}/history"
 
 
 def _engines(hass: HomeAssistant) -> list[LunaEngine]:
@@ -101,6 +105,7 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _ws_get_schedule)
     websocket_api.async_register_command(hass, _ws_set_schedule)
     websocket_api.async_register_command(hass, _ws_subscribe_ui)
+    websocket_api.async_register_command(hass, _ws_history)
 
 
 @websocket_api.websocket_command({vol.Required("type"): WS_ZONES})
@@ -229,3 +234,45 @@ def _ws_subscribe_ui(
         hass, SIGNAL_OPEN_UI, _forward
     )
     connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_HISTORY,
+        vol.Optional("hours", default=24): vol.All(
+            vol.Coerce(float), vol.Range(min=1, max=KEEP_SAMPLES.total_seconds() / 3600)
+        ),
+    }
+)
+@callback
+def _ws_history(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Temperature samples and heating time for every zone.
+
+    Samples are ``[unix seconds, temperature, target, heating]`` every five
+    minutes; temperature or target may be null (no reading, or off).
+    """
+    since = dt_util.utcnow() - dt.timedelta(hours=msg["hours"])
+    zones: list[dict[str, Any]] = []
+    for engine in _engines(hass):
+        for zone_id, zone in engine.zones.items():
+            history = engine.history
+            zones.append(
+                {
+                    "zone_id": zone_id,
+                    "name": zone.name,
+                    "samples": history.samples(zone_id, since),
+                    "heating": {
+                        "today": history.today_hours(zone_id),
+                        "average": history.average_hours(zone_id),
+                        "days": history.recent_days(zone_id),
+                    },
+                }
+            )
+    connection.send_result(
+        msg["id"],
+        {"step": SAMPLE_SECONDS, "now": dt_util.utcnow().timestamp(), "zones": zones},
+    )

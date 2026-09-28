@@ -172,6 +172,8 @@ export class LunaBoostBadge extends LunaPillBase<BoostBadgeConfig> {
       icon = "mdi:power";
       content = `${localize(hass, "off")} · ${current}`;
     }
+    // Heating right now: the flame replaces the zone icon.
+    if (zone.heating && zone.value !== "off") icon = "mdi:fire";
 
     return {
       icon,

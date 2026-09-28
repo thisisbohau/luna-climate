@@ -19,6 +19,8 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     CONF_AWAY_ENABLED,
+    CONF_PRECOMFORT_PERSONS,
+    CONF_PRECOMFORT_ZONE,
     CONF_PRESENCE_ENTITIES,
     CONF_WORKDAY_ENTITY,
     CONF_WORKDAY_OFFSET,
@@ -98,6 +100,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: LunaConfigEntry) -> bool
         list(entry.options.get(CONF_PRESENCE_ENTITIES, [])),
         entry.options.get(CONF_WORKDAY_ENTITY),
         entry.options.get(CONF_WORKDAY_OFFSET, WORKDAY_TOMORROW),
+        entry.options.get(CONF_PRECOMFORT_ZONE),
+        list(entry.options.get(CONF_PRECOMFORT_PERSONS, [])),
     )
 
     # Forget runtime state for zones the user has deleted.
@@ -125,6 +129,8 @@ async def async_migrate_entry(hass: HomeAssistant, entry: LunaConfigEntry) -> bo
     does not change underneath anyone.
 
     1.2 -> 1.3: the workday source is added, unset.
+
+    1.3 -> 1.4: the precomfort geofence is added, unset.
     """
     if entry.version > 1:
         return False
@@ -151,6 +157,12 @@ async def async_migrate_entry(hass: HomeAssistant, entry: LunaConfigEntry) -> bo
         options.setdefault(CONF_WORKDAY_ENTITY, None)
         options.setdefault(CONF_WORKDAY_OFFSET, WORKDAY_TOMORROW)
         hass.config_entries.async_update_entry(entry, options=options, minor_version=3)
+    if entry.version == 1 and entry.minor_version < 4:
+        # 1.4 adds the precomfort geofence, unset.
+        options = dict(entry.options)
+        options.setdefault(CONF_PRECOMFORT_ZONE, None)
+        options.setdefault(CONF_PRECOMFORT_PERSONS, [])
+        hass.config_entries.async_update_entry(entry, options=options, minor_version=4)
     return True
 
 

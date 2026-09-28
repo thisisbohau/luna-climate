@@ -1,12 +1,18 @@
-"""Sensors: each zone's scheduled value and boost expiry, and the global
-day type (workday or free day) that decides which schedule runs."""
+"""Sensors: each zone's scheduled value, boost expiry and heating time,
+and the global day type (workday or free day) that decides which schedule
+runs."""
 
 from __future__ import annotations
 
 import datetime as dt
 from typing import Any
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
+)
+from homeassistant.const import UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
@@ -28,6 +34,7 @@ async def async_setup_entry(
     for zone in engine.zones.values():
         entities.append(LunaScheduledTemp(engine, zone))
         entities.append(LunaBoostEndsAt(engine, zone))
+        entities.append(LunaHeatingToday(engine, zone))
     async_add_entities(entities)
 
 
@@ -110,3 +117,36 @@ class LunaDayType(LunaGlobalEntity, SensorEntity):
             "luna_workday_offset": self.engine.workday_offset,
         }
 
+
+
+class LunaHeatingToday(LunaZoneEntity, SensorEntity):
+    """How long the zone has heated today, with the recent daily average.
+
+    Resets at local midnight. ``luna_average_hours`` is the mean over the
+    last seven completed days that were tracked.
+    """
+
+    _attr_translation_key = "heating_today"
+    _attr_icon = "mdi:fire-circle"
+    _attr_device_class = SensorDeviceClass.DURATION
+    _attr_native_unit_of_measurement = UnitOfTime.HOURS
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_suggested_display_precision = 1
+
+    def __init__(self, engine: LunaEngine, zone: ZoneConfig) -> None:
+        """Set up the sensor."""
+        super().__init__(engine, zone, "heating_today")
+
+    @property
+    def native_value(self) -> float:
+        """Hours heated so far today."""
+        return self.engine.history.today_hours(self.zone.zone_id)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """The 7-day average and the days it is made of."""
+        history = self.engine.history
+        return {
+            "luna_average_hours": history.average_hours(self.zone.zone_id),
+            "luna_days": history.recent_days(self.zone.zone_id),
+        }

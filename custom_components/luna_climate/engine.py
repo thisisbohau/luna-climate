@@ -74,6 +74,7 @@ from .const import (
     CONF_TEMP_SENSORS,
     CONF_THERMOSTATS,
     CONF_ZONE_ID,
+    DOMAIN,
     GLOBAL_AWAY_TEMP,
     GLOBAL_PRECOMFORT_TIMEOUT,
     MAX_TEMP,
@@ -90,6 +91,7 @@ from .const import (
     ZONE_MAX_TEMP,
     ZONE_MIN_TEMP,
 )
+from .history import LunaHistory, Reading
 from .schedule import (
     DAY_FREE,
     DAY_WORKDAY,
@@ -205,9 +207,13 @@ class LunaEngine:
         self._dirty = False
         self._humidity_sources: dict[str, list[str]] = {}
         self._battery_sources: dict[str, list[str]] = {}
+        self._thermostats: set[str] = set()
         self.presence_entities: list[str] = []
         self.workday_entity: str | None = None
         self.workday_offset: str = WORKDAY_TOMORROW
+        self.precomfort_zone: str | None = None
+        self.precomfort_persons: list[str] = []
+        self.history = LunaHistory(hass)
 
     # -- lifecycle --------------------------------------------------------
 
@@ -217,8 +223,12 @@ class LunaEngine:
         presence: list[str] | None = None,
         workday_entity: str | None = None,
         workday_offset: str = WORKDAY_TOMORROW,
+        precomfort_zone: str | None = None,
+        precomfort_persons: list[str] | None = None,
     ) -> None:
         """Start the engine for the given zones, presence and workday source."""
+        self.precomfort_zone = precomfort_zone or None
+        self.precomfort_persons = list(precomfort_persons or [])
         self.workday_entity = workday_entity or None
         self.workday_offset = (
             workday_offset if workday_offset in (WORKDAY_TODAY, WORKDAY_TOMORROW)
@@ -226,9 +236,36 @@ class LunaEngine:
         )
         self.set_zones(zones, presence)
         await self._async_record_workday()
+        await self.history.async_load()
+        self.history.keep_only(set(self.zones))
         self._unsub_tick = async_track_time_interval(self.hass, self._on_tick, TICK)
         self._resubscribe()
         await self.async_apply_all()
+        started = dt_util.utcnow()
+        self.hass.async_create_background_task(
+            self._async_backfill(started), f"{DOMAIN} history backfill"
+        )
+
+    async def _async_backfill(self, until: dt.datetime) -> None:
+        registry = er.async_get(self.hass)
+        for zone_id in list(self.zones):
+            entity_id = registry.async_get_entity_id(CLIMATE_DOMAIN, DOMAIN, f"luna_{zone_id}_climate")
+            await self.history.async_backfill(zone_id, entity_id, until)
+
+    def record_history(self) -> None:
+        """Feed every zone's current reading into the history."""
+        now = dt_util.utcnow()
+        for zone in self.zones.values():
+            resolved = self.resolve(zone)
+            self.history.record(
+                zone.zone_id,
+                Reading(
+                    temperature=self.measured_temperature(zone),
+                    target=resolved.target,
+                    heating=not resolved.is_off and self.zone_is_heating(zone),
+                ),
+                now,
+            )
 
     def set_zones(
         self, zones: list[dict[str, Any]], presence: list[str] | None = None
@@ -242,7 +279,9 @@ class LunaEngine:
         self._resubscribe()
 
     async def async_stop(self) -> None:
-        """Tear down every listener and timer."""
+        """Tear down every listener and timer, and save the history."""
+        self.record_history()
+        await self.history.async_save()
         for unsub in (self._unsub_tick, self._unsub_states, self._precomfort_timer):
             if unsub is not None:
                 unsub()
@@ -284,6 +323,10 @@ class LunaEngine:
         watched: set[str] = set(self.presence_entities)
         if self.workday_entity:
             watched.add(self.workday_entity)
+        if self.precomfort_zone:
+            watched.update(self.precomfort_persons)
+        self._thermostats = {e for zone in self.zones.values() for e in zone.thermostats}
+        watched.update(self._thermostats)
         for zone in self.zones.values():
             watched.update(zone.temp_sensors)
             watched.update(zone.linked_devices)
@@ -314,8 +357,25 @@ class LunaEngine:
             return
         entity_id = event.data["entity_id"]
 
+        if entity_id in self._thermostats and not self._is_input(entity_id):
+            # A thermostat started or stopped heating (or took our last
+            # command). Nothing to decide -- drift is corrected on the tick --
+            # but the zone's heating state and heating time follow at once.
+            self.record_history()
+            async_dispatcher_send(self.hass, SIGNAL_UPDATE)
+            return
+
         if entity_id == self.workday_entity:
             self.hass.async_create_task(self._async_record_workday())
+
+        if (
+            entity_id in self.precomfort_persons
+            and self._entered_precomfort_zone(event.data.get("old_state"), new)
+            and self.everyone_away
+        ):
+            _LOGGER.debug("%s entered the precomfort zone; starting precomfort", entity_id)
+            self.hass.async_create_task(self.async_start_precomfort())
+            return
 
         # Anyone arriving home cancels the precomfort grace period; it has
         # done its job.
@@ -327,6 +387,31 @@ class LunaEngine:
             self.clear_precomfort()
 
         self.hass.async_create_task(self.async_apply_all())
+
+    def _is_input(self, entity_id: str) -> bool:
+        """True if the entity also feeds a decision (e.g. a thermostat used as sensor)."""
+        return entity_id in self.presence_entities or any(
+            entity_id in zone.temp_sensors or entity_id in zone.linked_devices
+            for zone in self.zones.values()
+        )
+
+    def _entered_precomfort_zone(self, old: State | None, new: State) -> bool:
+        """True when a person has just moved into the precomfort zone from outside.
+
+        A person's state is the name of the zone they are in. Coming *from
+        home* does not count: leaving the house crosses the same zone on the
+        way out, and that must not heat the house behind you.
+        """
+        if not self.precomfort_zone or old is None:
+            return False
+        zone = self.hass.states.get(self.precomfort_zone)
+        if zone is None:
+            return False
+        name = str(zone.attributes.get("friendly_name") or zone.name).casefold()
+        if new.state.casefold() != name:
+            return False
+        before = old.state.casefold()
+        return before not in (name, STATE_HOME, STATE_UNAVAILABLE, STATE_UNKNOWN)
 
     # -- resolution -------------------------------------------------------
 
@@ -676,6 +761,8 @@ class LunaEngine:
                         _LOGGER.exception("Failed to apply zone %s", zone.name)
         finally:
             self._applying = False
+        # After every apply, so the entities written next show current time.
+        self.record_history()
         async_dispatcher_send(self.hass, SIGNAL_UPDATE)
 
     async def async_apply_zone(self, zone: ZoneConfig) -> None:

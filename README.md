@@ -160,8 +160,15 @@ the house: `number.luna_climate_away_temperature`.
 ### Precomfort
 
 `luna_climate.start_precomfort` suppresses away mode across every zone, so
-each one resumes its current schedule block. Intended for the wider
-geofence that fires before you actually arrive.
+each one resumes its current schedule block, and the house is warm when you
+arrive.
+
+Luna can start it by itself: under **Configure → Precomfort geofence**,
+pick a zone around home (larger than the home zone, a few kilometres say)
+and the people whose arrival counts. When one of them enters that zone
+*from outside* while nobody is home, precomfort starts. Crossing the same
+zone on the way *out* (coming from home) does not count. Nor does anything
+happen while someone is already home.
 
 It clears as soon as any presence entity turns on, or after
 `number.luna_climate_precomfort_timeout` minutes if nobody arrives — so
@@ -218,6 +225,7 @@ early and leave the room cold.
 | `sensor.luna_<zone>_scheduled_temperature` | The block value alone, with `luna_block_start` / `luna_block_end` |
 | `sensor.luna_<zone>_boost_ends_at` | Timestamp, empty when idle |
 | `binary_sensor.luna_<zone>_battery` | On when any battery behind the zone is low; see below |
+| `sensor.luna_<zone>_heating_today` | Hours the zone heated today; `luna_average_hours` is the mean of the last seven days |
 | `button.luna_<zone>_schedule_details` | On the zone's device page: opens the detail view and schedule editor in your browser |
 
 For the whole house:
@@ -228,6 +236,22 @@ For the whole house:
 | `number.luna_climate_away_temperature` | What zones that follow away drop to |
 | `sensor.luna_climate_day_type` | `workday` or `free` today |
 | `number.luna_climate_precomfort_timeout` | How long precomfort waits for someone to arrive |
+
+### Heating time and history
+
+Once a minute Luna adds up how long each zone has been heating (a
+thermostat reporting `heating`, or a linked device on). That gives
+`sensor.luna_<zone>_heating_today`, which resets at midnight, and a
+seven-day average. Only days Luna actually saw count towards the average.
+
+It also keeps one sample per zone every five minutes for 48 hours (measured
+temperature, target, and whether it heated), in its own small store. The
+overview card draws from these samples.
+
+The first time a zone starts with this version, both are filled from the
+recorder's history of the zone's climate entity, so the chart and the
+average are there straight away. This needs the recorder, which is on by
+default. Without it they fill up from then on.
 
 ### Battery reporting
 
@@ -254,8 +278,30 @@ display as the final word.
 
 ## Dashboard cards
 
-The integration ships four cards and loads them itself, so no dashboard
+The integration ships five cards and loads them itself, so no dashboard
 resource needs adding. After updating, reload the browser once.
+
+### `custom:luna-overview-card`
+
+```yaml
+type: custom:luna-overview-card
+title: Climate         # optional
+hours: 24              # optional: 12, 24 or 48 (switchable on the card)
+entities: []           # optional: which zones; default all
+```
+
+A full-width card for the whole house:
+
+- **Chart:** each zone's measured temperature over the chosen hours, drawn
+  against the time of day. Each zone keeps its own colour (the order is
+  checked for colour-blind safety in light and dark themes).
+  - Hover, or focus the chart and use the arrow keys, to read every zone's
+    value at that moment.
+  - Tap a zone to bring its line forward, with its target (dashed) and the
+    time it spent heating (shaded).
+- **One row per zone:** now, target, humidity and average heating hours per
+  day, a "Heating" marker while it heats, and today's schedule strip. The
+  arrow opens the zone's detail view.
 
 ### Detail view and schedule editor
 
@@ -276,6 +322,9 @@ services → Luna Climate → *zone* → Schedule & details**, and from any
     exact times
   - **Add block** splits the selected block, **Remove** deletes it
   - **Copy to …** replaces the other schedule with this one
+  - **Copy to zones** writes this zone's workday schedule, free-day
+    schedule or both into the zones you pick. It's a one-time copy; the
+    zones are not linked
   - the hatched section at the start of the day is the evening before
     carrying over midnight
 
@@ -338,7 +387,8 @@ hold_action:          # optional, default: opens the detail view
 ```
 
 Tap boosts, tap again cancels. A ring around the icon counts the boost down,
-and an orange dot means a low battery somewhere in the zone.
+the icon turns into a flame while the zone is heating, and an orange dot
+means a low battery somewhere in the zone.
 
 ### `custom:luna-badge-card`
 
@@ -403,6 +453,7 @@ Used by the cards, and available to anything else:
 - `luna_climate/schedule/set` — `{zone_id, schedules: {workday?, free?}}`, same result
 - `luna_climate/subscribe_ui` — events asking this user's browser to open a
   zone's detail view (sent by the device-page button)
+- `luna_climate/history` — `{hours?}` (up to 48) → `{step, now, zones: [{zone_id, name, samples: [[unix, temperature, target, heating], ...], heating: {today, average, days}}]}`
 
 All logic lives in Python and every part of it is exposed as an entity, so a
 card broken by a Home Assistant frontend update is a cosmetic problem rather

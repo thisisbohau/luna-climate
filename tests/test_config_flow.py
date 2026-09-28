@@ -22,6 +22,8 @@ async def _create_entry(hass: HomeAssistant):
         "presence_entities": [],
         "workday_entity": None,
         "workday_offset": "tomorrow",
+        "precomfort_zone": None,
+        "precomfort_persons": [],
     }
     await hass.async_block_till_done()
     return hass.config_entries.async_entries(DOMAIN)[0]
@@ -43,7 +45,7 @@ async def test_options_add_edit_remove_zone(hass: HomeAssistant) -> None:
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.MENU
-    assert result["menu_options"] == ["add_zone", "presence", "workday"]
+    assert result["menu_options"] == ["add_zone", "presence", "precomfort", "workday"]
 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {"next_step_id": "add_zone"}
@@ -78,7 +80,7 @@ async def test_options_add_edit_remove_zone(hass: HomeAssistant) -> None:
 
     # Edit it.
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    assert result["menu_options"] == ["add_zone", "edit_zone", "remove_zone", "presence", "workday"]
+    assert result["menu_options"] == ["add_zone", "edit_zone", "remove_zone", "presence", "precomfort", "workday"]
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {"next_step_id": "edit_zone"}
     )
@@ -161,3 +163,22 @@ async def test_workday_source(hass: HomeAssistant) -> None:
     await hass.async_block_till_done()
     assert entry.options["workday_entity"] is None
     assert entry.options["workday_offset"] == "today"
+
+
+async def test_precomfort_geofence(hass: HomeAssistant) -> None:
+    """The precomfort zone and the people who count are picked once."""
+    entry = await _create_entry(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "precomfort"}
+    )
+    assert result["step_id"] == "precomfort"
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {"precomfort_zone": "zone.umgebung", "precomfort_persons": ["person.david"]},
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.options["precomfort_zone"] == "zone.umgebung"
+    assert entry.options["precomfort_persons"] == ["person.david"]
+    assert entry.options["workday_offset"] == "tomorrow"

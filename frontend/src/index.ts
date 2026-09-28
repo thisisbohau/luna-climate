@@ -7,11 +7,12 @@ import { LunaBadgeCard } from "./badge-card";
 import { LunaBoostBadge } from "./boost-badge";
 import { LunaZoneCard } from "./zone-card";
 import { LunaZoneCompactCard } from "./zone-compact-card";
+import { LunaOverviewCard } from "./overview-card";
 import { LunaScheduleEditor } from "./schedule-editor";
 import { LunaZoneDialog, openZoneDialog } from "./zone-dialog";
 import type { HomeAssistant } from "./types";
 
-const VERSION = "0.5.0";
+const VERSION = "0.6.1";
 
 function define(name: string, ctor: CustomElementConstructor): void {
   if (!customElements.get(name)) customElements.define(name, ctor);
@@ -21,6 +22,7 @@ define("luna-zone-card", LunaZoneCard);
 define("luna-zone-compact-card", LunaZoneCompactCard);
 define("luna-badge-card", LunaBadgeCard);
 define("luna-boost-badge", LunaBoostBadge);
+define("luna-overview-card", LunaOverviewCard);
 define("luna-schedule-editor", LunaScheduleEditor);
 define("luna-zone-dialog", LunaZoneDialog);
 
@@ -75,6 +77,12 @@ for (const card of [
     type: "luna-zone-compact-card",
     name: "Luna zone (compact)",
     description: "Mode, temperature and humidity over the schedule strip, without the dial.",
+    preview: true,
+  },
+  {
+    type: "luna-overview-card",
+    name: "Luna overview",
+    description: "Every zone on one card: a temperature chart for the day, and each zone's stats, schedule and heating hours.",
     preview: true,
   },
   {
