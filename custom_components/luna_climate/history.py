@@ -178,18 +178,35 @@ class LunaHistory:
 
     # -- backfill ------------------------------------------------------------
 
-    async def async_backfill(self, zone_id: str, entity_id: str | None, until: dt.datetime) -> None:
-        """Fill a new zone's history from the recorder, once.
+    def day_seconds(self, zone_id: str, day: dt.date) -> float:
+        """Raw heating seconds recorded for a day (0 if none)."""
+        return float(self._data["heating"].get(zone_id, {}).get(day.isoformat(), 0.0))
 
-        Uses the zone's own climate entity, whose history carries the
-        measured temperature, the target and the heating action. Only time
-        before ``until`` (when live tracking started) is filled, so nothing
-        is counted twice.
+    async def async_backfill(
+        self,
+        zone_id: str,
+        entity_id: str | None,
+        heating_sources: list[str],
+        until: dt.datetime,
+        today_at_start: float = 0.0,
+    ) -> None:
+        """Fill a zone's history from the recorder, once per backfill version.
+
+        * Temperatures and targets come from the zone's own climate entity.
+        * Heating comes from the zone's heating sources: each thermostat's
+          ``hvac_action``, or the heating binary sensor beside it (TadoLocal),
+          and the linked devices. Only if none of them has any history does
+          the zone's own ``hvac_action`` stand in.
+
+        Everything before ``until`` (when live tracking started) is
+        recomputed and replaces what was stored; heating tracked live since
+        then (``today`` minus ``today_at_start``) is kept on top.
         """
-        if zone_id in self._data["backfilled"]:
+        done: dict[str, int] = self._data.setdefault("backfill_version", {})
+        if done.get(zone_id, 1 if zone_id in self._data["backfilled"] else 0) >= BACKFILL_VERSION:
             return
         if not entity_id or "recorder" not in self.hass.config.components:
-            self._data["backfilled"].append(zone_id)
+            done[zone_id] = BACKFILL_VERSION
             return
 
         from homeassistant.components.recorder import (  # noqa: PLC0415
@@ -200,13 +217,14 @@ class LunaHistory:
         start = dt_util.as_utc(
             dt_util.start_of_local_day(dt_util.as_local(until).date() - dt.timedelta(days=AVG_DAYS))
         )
+        wanted = list(dict.fromkeys([entity_id, *heating_sources]))
         try:
             result = await get_instance(self.hass).async_add_executor_job(
                 history.get_significant_states,
                 self.hass,
                 start,
                 until,
-                [entity_id],
+                wanted,
                 None,
                 True,  # include the state in force at the start
                 False,  # every change, not only significant ones
@@ -214,61 +232,127 @@ class LunaHistory:
         except Exception:  # noqa: BLE001 - history is a nicety, never fatal
             _LOGGER.warning("Could not read recorder history for %s", entity_id, exc_info=True)
             return
-        rows = [s for s in result.get(entity_id, []) if isinstance(s, State)]
-        self._apply_backfill(zone_id, rows, start, until)
-        self._data["backfilled"].append(zone_id)
+
+        def rows_of(eid: str) -> list[State]:
+            return [s for s in result.get(eid, []) if isinstance(s, State)]
+
+        climate_spans = _spans(rows_of(entity_id), start, until)
+        source_spans = [(eid, _spans(rows_of(eid), start, until)) for eid in heating_sources]
+        source_spans = [(eid, spans) for eid, spans in source_spans if spans]
+        if source_spans:
+            heating = _union(
+                (b, e) for eid, spans in source_spans for b, e, st in spans if _is_heating(eid, st)
+            )
+            covered_from = min(spans[0][0] for _eid, spans in source_spans)
+        else:
+            heating = _union(
+                (b, e) for b, e, st in climate_spans if _is_heating(entity_id, st)
+            )
+            covered_from = climate_spans[0][0] if climate_spans else None
+
+        if covered_from is not None:
+            self._replace_heating(zone_id, heating, covered_from, until, today_at_start)
+        self._fill_samples(zone_id, climate_spans, heating, covered_from, until)
+        done[zone_id] = BACKFILL_VERSION
         self._schedule_save()
 
-    def _apply_backfill(
-        self, zone_id: str, rows: list[State], start: dt.datetime, until: dt.datetime
+    def _replace_heating(
+        self,
+        zone_id: str,
+        heating: list[tuple[dt.datetime, dt.datetime]],
+        covered_from: dt.datetime,
+        until: dt.datetime,
+        today_at_start: float,
     ) -> None:
-        if not rows:
-            return
-        spans: list[tuple[dt.datetime, dt.datetime, State]] = []
-        for index, state in enumerate(rows):
-            begin = max(state.last_updated, start)
-            end = rows[index + 1].last_updated if index + 1 < len(rows) else until
-            end = min(end, until)
-            if end > begin:
-                spans.append((begin, end, state))
-        if not spans:
-            return
-
-        # Heating time, and every covered day marked as tracked.
+        """Recompute the covered days from ``heating``, keeping live time."""
         days: dict[str, float] = self._data["heating"].setdefault(zone_id, {})
-        day = dt_util.as_local(spans[0][0]).date()
-        last_day = dt_util.as_local(until).date()
-        while day <= last_day:
-            days.setdefault(day.isoformat(), 0.0)
+        today = dt_util.as_local(until).date()
+        live_today = max(0.0, days.get(today.isoformat(), 0.0) - today_at_start)
+        day = dt_util.as_local(covered_from).date()
+        while day <= today:
+            days[day.isoformat()] = 0.0
             day += dt.timedelta(days=1)
-        for begin, end, state in spans:
-            if state.attributes.get("hvac_action") == HVACAction.HEATING:
-                self._add_heating(zone_id, begin, end)
+        for begin, end in heating:
+            self._add_heating(zone_id, begin, end)
+        days[today.isoformat()] = days.get(today.isoformat(), 0.0) + live_today
 
-        # Temperature samples for the buckets not already recorded.
+    def _fill_samples(
+        self,
+        zone_id: str,
+        climate_spans: list[tuple[dt.datetime, dt.datetime, State]],
+        heating: list[tuple[dt.datetime, dt.datetime]],
+        covered_from: dt.datetime | None,
+        until: dt.datetime,
+    ) -> None:
+        """Add missing five-minute samples; correct heating on earlier ones."""
         samples: list[list[Any]] = self._data["samples"].setdefault(zone_id, [])
-        have = {row[0] for row in samples}
-        first = max(_bucket(spans[0][0]), _bucket(until - KEEP_SAMPLES))
-        if first < spans[0][0].timestamp():
-            first += SAMPLE_SECONDS
-        added: list[list[Any]] = []
+        by_bucket = {row[0]: row for row in samples}
+        cutoff = _bucket(until - KEEP_SAMPLES)
+
+        def heated(moment: dt.datetime) -> int:
+            return int(any(b <= moment < e for b, e in heating))
+
         pointer = 0
-        for bucket in range(first, int(until.timestamp()), SAMPLE_SECONDS):
+        for bucket in range(cutoff, int(until.timestamp()), SAMPLE_SECONDS):
             moment = dt.datetime.fromtimestamp(bucket, dt.UTC)
-            while pointer + 1 < len(spans) and spans[pointer][1] <= moment:
+            row = by_bucket.get(bucket)
+            if row is not None:
+                if covered_from is not None and moment >= covered_from:
+                    row[3] = heated(moment)
+                continue
+            if not climate_spans:
+                continue
+            while pointer + 1 < len(climate_spans) and climate_spans[pointer][1] <= moment:
                 pointer += 1
-            begin, end, state = spans[pointer]
-            if not begin <= moment < end or bucket in have:
+            begin, end, state = climate_spans[pointer]
+            if not begin <= moment < end:
                 continue
             target = None if state.state == "off" else state.attributes.get("temperature")
-            added.append(
-                [
-                    bucket,
-                    _round(state.attributes.get("current_temperature")),
-                    _round(target),
-                    int(state.attributes.get("hvac_action") == HVACAction.HEATING),
-                ]
-            )
-        if added:
-            samples.extend(added)
-            samples.sort(key=lambda row: row[0])
+            new = [
+                bucket,
+                _round(state.attributes.get("current_temperature")),
+                _round(target),
+                heated(moment),
+            ]
+            samples.append(new)
+            by_bucket[bucket] = new
+        samples.sort(key=lambda row: row[0])
+
+
+#: Bumped when the backfill learns something new, so it runs once more.
+#: 2: heating from the thermostats' own sources (TadoLocal's heating sensor).
+BACKFILL_VERSION = 2
+
+
+def _spans(
+    rows: list[State], start: dt.datetime, until: dt.datetime
+) -> list[tuple[dt.datetime, dt.datetime, State]]:
+    """Turn a state history into (from, to, state) spans within the window."""
+    spans: list[tuple[dt.datetime, dt.datetime, State]] = []
+    for index, state in enumerate(rows):
+        begin = max(state.last_updated, start)
+        end = rows[index + 1].last_updated if index + 1 < len(rows) else until
+        end = min(end, until)
+        if end > begin:
+            spans.append((begin, end, state))
+    return spans
+
+
+def _is_heating(entity_id: str, state: State) -> bool:
+    """Heating per source kind: climate by hvac_action, anything else by on."""
+    if entity_id.startswith("climate."):
+        return state.attributes.get("hvac_action") == HVACAction.HEATING
+    return state.state == "on"
+
+
+def _union(
+    intervals: Any,
+) -> list[tuple[dt.datetime, dt.datetime]]:
+    """Merge overlapping intervals (two valves heating at once count once)."""
+    merged: list[tuple[dt.datetime, dt.datetime]] = []
+    for begin, end in sorted(intervals):
+        if merged and begin <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((begin, end))
+    return merged

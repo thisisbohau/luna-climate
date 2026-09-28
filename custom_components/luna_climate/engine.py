@@ -46,6 +46,7 @@ from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.const import (
     ATTR_ENTITY_ID,
     ATTR_TEMPERATURE,
+    EVENT_HOMEASSISTANT_STARTED,
     SERVICE_TURN_OFF,
     SERVICE_TURN_ON,
     STATE_HOME,
@@ -195,6 +196,7 @@ class LunaEngine:
 
         self._unsub_tick = None
         self._unsub_states = None
+        self._unsub_started = None
         self._boost_until: dict[str, dt.datetime] = {}
         self._boost_started: dict[str, dt.datetime] = {}
         self._boost_target: dict[str, str | float] = {}
@@ -208,6 +210,8 @@ class LunaEngine:
         self._humidity_sources: dict[str, list[str]] = {}
         self._battery_sources: dict[str, list[str]] = {}
         self._thermostats: set[str] = set()
+        #: thermostat -> binary sensor reporting its heating, if it has one
+        self._heating_sensors: dict[str, str | None] = {}
         self.presence_entities: list[str] = []
         self.workday_entity: str | None = None
         self.workday_offset: str = WORKDAY_TOMORROW
@@ -242,15 +246,34 @@ class LunaEngine:
         self._resubscribe()
         await self.async_apply_all()
         started = dt_util.utcnow()
-        self.hass.async_create_background_task(
-            self._async_backfill(started), f"{DOMAIN} history backfill"
-        )
+        today = dt_util.as_local(started).date()
+        snapshot = {z: self.history.day_seconds(z, today) for z in self.zones}
 
-    async def _async_backfill(self, until: dt.datetime) -> None:
+        @callback
+        def _begin(_event: Event | None = None) -> None:
+            self._unsub_started = None
+            self.hass.async_create_background_task(
+                self._async_backfill(started, snapshot), f"{DOMAIN} history backfill"
+            )
+
+        # Wait for every integration to be set up, so the heating sensors of
+        # integrations that load after Luna are known.
+        if self.hass.is_running:
+            _begin()
+        else:
+            self._unsub_started = self.hass.bus.async_listen_once(
+                EVENT_HOMEASSISTANT_STARTED, _begin
+            )
+
+    async def _async_backfill(self, until: dt.datetime, snapshot: dict[str, float]) -> None:
+        if self._discover():
+            self._resubscribe()
         registry = er.async_get(self.hass)
-        for zone_id in list(self.zones):
+        for zone_id, zone in list(self.zones.items()):
             entity_id = registry.async_get_entity_id(CLIMATE_DOMAIN, DOMAIN, f"luna_{zone_id}_climate")
-            await self.history.async_backfill(zone_id, entity_id, until)
+            await self.history.async_backfill(
+                zone_id, entity_id, self.heating_sources(zone), until, snapshot.get(zone_id, 0.0)
+            )
 
     def record_history(self) -> None:
         """Feed every zone's current reading into the history."""
@@ -288,6 +311,9 @@ class LunaEngine:
         self._unsub_tick = None
         self._unsub_states = None
         self._precomfort_timer = None
+        if self._unsub_started is not None:
+            self._unsub_started()
+            self._unsub_started = None
         for timer in self._boost_timers.values():
             timer()
         self._boost_timers.clear()
@@ -307,10 +333,59 @@ class LunaEngine:
         battery = {
             zone.zone_id: self._discover_batteries(zone) for zone in self.zones.values()
         }
-        changed = humidity != self._humidity_sources or battery != self._battery_sources
+        heating = {
+            entity_id: self._discover_heating_sensor(entity_id)
+            for zone in self.zones.values()
+            for entity_id in zone.thermostats
+        }
+        changed = (
+            humidity != self._humidity_sources
+            or battery != self._battery_sources
+            or heating != self._heating_sensors
+        )
         self._humidity_sources = humidity
         self._battery_sources = battery
+        self._heating_sensors = heating
         return changed
+
+    def _discover_heating_sensor(self, thermostat: str) -> str | None:
+        """A binary sensor that says whether this thermostat is heating.
+
+        Needed when the climate entity does not report ``hvac_action``, as
+        with TadoLocal: there the heating state is a separate
+        ``binary_sensor`` (translation key ``heating_active``) on the same
+        device as the zone's climate entity.
+        """
+        registry = er.async_get(self.hass)
+        entry = registry.async_get(thermostat)
+        if entry is None or not entry.device_id:
+            return None
+        best: tuple[int, str] | None = None
+        for candidate in er.async_entries_for_device(registry, entry.device_id):
+            if candidate.domain != "binary_sensor" or candidate.disabled_by is not None:
+                continue
+            key = (candidate.translation_key or "").lower()
+            device_class = candidate.device_class or candidate.original_device_class
+            ident = f"{candidate.entity_id} {candidate.unique_id}".lower()
+            if "cool" in key or "cool" in ident:
+                continue
+            if key in ("heating_active", "heating"):
+                rank = 0
+            elif device_class == "heat":
+                rank = 1
+            elif "heating" in ident:
+                rank = 2
+            else:
+                continue
+            if best is None or rank < best[0]:
+                best = (rank, candidate.entity_id)
+        return best[1] if best else None
+
+    def heating_sources(self, zone: ZoneConfig) -> list[str]:
+        """What decides whether the zone heats: per thermostat its own
+        ``hvac_action`` or its heating sensor, plus the linked devices."""
+        sources = [self._heating_sensors.get(t) or t for t in zone.thermostats]
+        return [*sources, *zone.linked_devices]
 
     def _resubscribe(self) -> None:
         """Watch every entity whose change could alter a zone's decision."""
@@ -326,6 +401,7 @@ class LunaEngine:
         if self.precomfort_zone:
             watched.update(self.precomfort_persons)
         self._thermostats = {e for zone in self.zones.values() for e in zone.thermostats}
+        self._thermostats.update(s for s in self._heating_sensors.values() if s)
         watched.update(self._thermostats)
         for zone in self.zones.values():
             watched.update(zone.temp_sensors)
@@ -727,7 +803,14 @@ class LunaEngine:
             if state is None:
                 continue
             action = state.attributes.get(ATTR_HVAC_ACTION)
-            if action == HVACAction.HEATING:
+            if action is not None:
+                if action == HVACAction.HEATING:
+                    return True
+                continue
+            # No hvac_action (TadoLocal): ask the heating sensor next to it.
+            sensor = self._heating_sensors.get(entity_id)
+            sensor_state = self.hass.states.get(sensor) if sensor else None
+            if sensor_state is not None and sensor_state.state == STATE_ON:
                 return True
         for entity_id in zone.linked_devices:
             state = self.hass.states.get(entity_id)

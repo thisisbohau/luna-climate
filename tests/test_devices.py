@@ -198,3 +198,42 @@ async def test_humidity_falls_back_to_the_thermostat(hass: HomeAssistant) -> Non
     battery = hass.states.get("binary_sensor.luna_kitchen_battery")
     assert battery.state == "off"
     assert battery.attributes["luna_batteries"] == []
+
+
+async def test_heating_from_the_sensor_beside_the_thermostat(hass: HomeAssistant) -> None:
+    """TadoLocal's climate entity has no hvac_action; its zone device carries
+    a 'heating' binary sensor instead. Luna reads that."""
+    tado = MockConfigEntry(domain="tado_local", title="Tado")
+    tado.add_to_hass(hass)
+    zone_dev = _device(hass, tado, "zone 1")
+    reg = er.async_get(hass)
+    climate = reg.async_get_or_create("climate", "tado_local", "zone1", device_id=zone_dev.id, config_entry=tado)
+    hass.states.async_set(climate.entity_id, "heat", {"temperature": 21, "current_temperature": 19.5})
+    heating = reg.async_get_or_create(
+        "binary_sensor", "tado_local", "tado_local_heating_1", device_id=zone_dev.id,
+        config_entry=tado, translation_key="heating_active",
+    ).entity_id
+    cooling = reg.async_get_or_create(
+        "binary_sensor", "tado_local", "tado_local_cooling_1", device_id=zone_dev.id,
+        config_entry=tado, translation_key="cooling_active",
+    ).entity_id
+    hass.states.async_set(heating, "off")
+    hass.states.async_set(cooling, "on")  # never mistaken for heating
+
+    await _setup_luna(
+        hass,
+        {"zone_id": "wz", "name": "Wohnzimmer", "thermostats": [climate.entity_id],
+         "temp_sensors": [], "linked_devices": []},
+    )
+    zone = "climate.luna_wohnzimmer"
+    await hass.services.async_call("luna_climate", "set_target", {"entity_id": zone, "value": 21}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(zone).attributes["hvac_action"] == "idle"
+
+    hass.states.async_set(heating, "on")
+    await hass.async_block_till_done()
+    assert hass.states.get(zone).attributes["hvac_action"] == "heating"
+
+    hass.states.async_set(heating, "off")
+    await hass.async_block_till_done()
+    assert hass.states.get(zone).attributes["hvac_action"] == "idle"

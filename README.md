@@ -237,10 +237,23 @@ For the whole house:
 | `sensor.luna_climate_day_type` | `workday` or `free` today |
 | `number.luna_climate_precomfort_timeout` | How long precomfort waits for someone to arrive |
 
+### When is a zone heating?
+
+A zone is heating when any of these is true:
+
+- a thermostat's `hvac_action` is `heating`
+- a thermostat that reports no `hvac_action` has a heating binary sensor on
+  the same device, and it is on. TadoLocal works this way: its climate
+  entities carry no `hvac_action`, and the zone's `…_heating` binary sensor
+  says whether Tado is calling for heat.
+- a linked device is on
+
+The zone's climate entity reports the result as its own `hvac_action`, and
+it updates the moment one of these changes.
+
 ### Heating time and history
 
-Once a minute Luna adds up how long each zone has been heating (a
-thermostat reporting `heating`, or a linked device on). That gives
+Once a minute Luna adds up how long each zone has been heating. That gives
 `sensor.luna_<zone>_heating_today`, which resets at midnight, and a
 seven-day average. Only days Luna actually saw count towards the average.
 
@@ -249,7 +262,8 @@ temperature, target, and whether it heated), in its own small store. The
 overview card draws from these samples.
 
 The first time a zone starts with this version, both are filled from the
-recorder's history of the zone's climate entity, so the chart and the
+recorder's history: temperatures from the zone's climate entity, heating from
+the same sources as above, so the chart and the
 average are there straight away. This needs the recorder, which is on by
 default. Without it they fill up from then on.
 

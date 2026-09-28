@@ -6,6 +6,7 @@ import datetime as dt
 
 import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
@@ -95,3 +96,90 @@ async def test_backfill_from_recorder(hass: HomeAssistant, freezer) -> None:
     await hass.async_block_till_done(wait_background_tasks=True)
     history = entry.runtime_data.engine.history
     assert history.heating_hours("k", vienna(22, "00:00").date()) == pytest.approx(2.0)
+
+
+async def test_backfill_uses_the_tado_heating_sensor(hass: HomeAssistant, freezer, hass_storage) -> None:
+    """Heating comes from the heating sensor beside the thermostat, and a
+    zone already backfilled by 0.6.0 (without it) is corrected once, keeping
+    the time tracked live since."""
+    await hass.config.async_set_time_zone("Europe/Vienna")
+    tado = MockConfigEntry(domain="tado_local", title="Tado")
+    tado.add_to_hass(hass)
+    zone_dev = dr.async_get(hass).async_get_or_create(
+        config_entry_id=tado.entry_id, identifiers={("tado_local", "zone 1")}, name="zone 1"
+    )
+    reg = er.async_get(hass)
+    reg.async_get_or_create(
+        "climate", "tado_local", "zone1", device_id=zone_dev.id, config_entry=tado, suggested_object_id="tado_wz"
+    )
+    reg.async_get_or_create(
+        "binary_sensor", "tado_local", "tado_local_heating_1", device_id=zone_dev.id,
+        config_entry=tado, translation_key="heating_active", suggested_object_id="tado_wz_heating",
+    )
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        minor_version=4,
+        options={
+            "zones": [{"zone_id": "wz", "name": "Wohnzimmer", "thermostats": ["climate.tado_wz"],
+                       "temp_sensors": [], "linked_devices": []}],
+            "presence_entities": [],
+        },
+    )
+    entry.add_to_hass(hass)
+    reg.async_get_or_create("climate", DOMAIN, "luna_wz_climate", config_entry=entry, suggested_object_id="luna_wohnzimmer")
+
+    # Recorder: Luna's own climate always said idle (the old bug); the
+    # heating sensor knows better: 06:00-08:00 yesterday, 06:00-06:45 today.
+    timeline = [
+        (vienna(22, "05:00"), "off", 20.0),
+        (vienna(22, "06:00"), "on", 19.0),
+        (vienna(22, "08:00"), "off", 21.0),
+        (vienna(23, "06:00"), "on", 19.2),
+        (vienna(23, "06:45"), "off", 20.9),
+    ]
+    for moment, heating, temp in timeline:
+        freezer.move_to(moment)
+        hass.states.async_set("binary_sensor.tado_wz_heating", heating)
+        hass.states.async_set(
+            "climate.luna_wohnzimmer", "heat",
+            {"current_temperature": temp, "temperature": 21.0, "hvac_action": "idle"},
+        )
+        await hass.async_block_till_done()
+    await async_wait_recording_done(hass)
+
+    # What 0.6.0 left behind: backfilled, but with no heating at all, plus
+    # 0.1 h tracked live this morning.
+    hass_storage["luna_climate.history"] = {
+        "version": 1, "minor_version": 1, "key": "luna_climate.history",
+        "data": {"samples": {}, "heating": {"wz": {"2026-09-22": 0.0, "2026-09-23": 360.0}},
+                 "backfilled": ["wz"]},
+    }
+
+    freezer.move_to(vienna(23, "12:00"))
+    hass.states.async_set("climate.tado_wz", "heat", {"temperature": 21, "current_temperature": 21.0})
+    hass.states.async_set("binary_sensor.tado_wz_heating", "off")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    history = entry.runtime_data.engine.history
+    assert history.heating_hours("wz", vienna(22, "00:00").date()) == pytest.approx(2.0)
+    # 0.75 h from the recorder. The 0.1 h 0.6.0 tracked this morning lies
+    # before this start, so the recompute replaces it rather than adding.
+    assert history.today_hours("wz") == pytest.approx(0.75, abs=0.01)
+
+    # Time tracked live after this start is kept on top of a recompute.
+    history._data["heating"]["wz"]["2026-09-23"] += 600  # 10 live minutes
+    history._data["backfill_version"]["wz"] = 1
+    await history.async_backfill(
+        "wz", "climate.luna_wohnzimmer", ["binary_sensor.tado_wz_heating"],
+        vienna(23, "12:00"), history.day_seconds("wz", vienna(23, "00:00").date()) - 600,
+    )
+    assert history.today_hours("wz") == pytest.approx(0.75 + 1 / 6, abs=0.01)
+    samples = {row[0]: row[1:] for row in history.samples("wz", vienna(23, "00:00"))}
+    assert samples[int(vienna(23, "06:30").timestamp())][2] == 1
+    assert samples[int(vienna(23, "07:00").timestamp())][2] == 0
+
+    # Once: a reload does not recompute again.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.runtime_data.engine.history.heating_hours("wz", vienna(22, "00:00").date()) == pytest.approx(2.0)
