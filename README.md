@@ -186,6 +186,27 @@ data:
   # temperature: 24   # optional; otherwise current target + boost offset
 ```
 
+What a boost does:
+
+- **Target:** the schedule's (or the manual) target plus
+  `number.luna_<zone>_boost_offset` (default +2 °C). It starts from the
+  schedule even while nobody is home, so boosting from away warms the room.
+- **From off or max:** the zone boosts to max, which is each device's
+  highest setpoint. For Tado that is 25 °C.
+- **Thermostats** receive the boosted target through `climate.set_temperature`
+  (switched to heat first if they were off).
+- **Linked devices** regulate against it, or run unconditionally at max.
+
+Some integrations, TadoLocal among them, do not declare their setpoint
+range, so Home Assistant reports a generic 7–35 °C. Luna knows Tado's real
+5–25 °C and clamps to it.
+
+If a thermostat still shows a different target three minutes after being
+sent one, Luna logs a warning and lists it in the zone's
+`luna_unresponsive` attribute. The detail view then flags that thermostat.
+From that point the command is repeated every ten minutes rather than every
+minute. The device's own integration log usually says why.
+
 When a boost expires the zone returns to whatever applies *at that moment* —
 the current schedule block, not the one that was running when the boost
 started. Boosts and precomfort are held in memory: restarting Home

@@ -237,3 +237,58 @@ async def test_heating_from_the_sensor_beside_the_thermostat(hass: HomeAssistant
     hass.states.async_set(heating, "off")
     await hass.async_block_till_done()
     assert hass.states.get(zone).attributes["hvac_action"] == "idle"
+
+
+async def test_tado_limits_and_ignored_commands(hass: HomeAssistant, freezer) -> None:
+    """A Tado climate entity declares no limits: Luna clamps to Tado's real
+    5-25 °C, and flags a thermostat that does not take its target."""
+    from pytest_homeassistant_custom_component.common import async_mock_service
+
+    tado = MockConfigEntry(domain="tado_local", title="Tado")
+    tado.add_to_hass(hass)
+    zone_dev = _device(hass, tado, "zone 1")
+    climate = er.async_get(hass).async_get_or_create(
+        "climate", "tado_local", "zone1", device_id=zone_dev.id, config_entry=tado
+    ).entity_id
+    # Home Assistant's defaults, as TadoLocal leaves them.
+    hass.states.async_set(climate, "heat", {"temperature": 20, "current_temperature": 20, "min_temp": 7, "max_temp": 35})
+    await _setup_luna(
+        hass,
+        {"zone_id": "wz", "name": "Wohnzimmer", "thermostats": [climate], "temp_sensors": [], "linked_devices": []},
+    )
+    # After setup: Luna loads the climate integration, whose services would
+    # replace mocks registered earlier. These stand in for TadoLocal's valve,
+    # which never shows the new target.
+    calls = async_mock_service(hass, "climate", "set_temperature")
+    async_mock_service(hass, "climate", "set_hvac_mode")
+    zone = "climate.luna_wohnzimmer"
+    await hass.services.async_call("luna_climate", "set_target", {"entity_id": zone, "value": "max"}, blocking=True)
+    await hass.async_block_till_done()
+    assert calls[-1].data["temperature"] == 25.0  # not 27
+
+    def tick(minutes: float) -> None:
+        freezer.tick(dt.timedelta(minutes=minutes))
+        async_fire_time_changed(hass, dt_util.utcnow())
+
+    # The valve never shows 25: after a few minutes it is flagged...
+    sent_before = len(calls)
+    for _ in range(4):
+        tick(1)
+        await hass.async_block_till_done()
+    assert hass.states.get(zone).attributes["luna_unresponsive"] == {climate: 25.0}
+    # ...and from then on is re-sent every ten minutes, not every minute.
+    sent_flagged = len(calls)
+    assert sent_flagged - sent_before <= 4
+    for _ in range(5):
+        tick(1)
+        await hass.async_block_till_done()
+    assert len(calls) == sent_flagged
+    tick(6)
+    await hass.async_block_till_done()
+    assert len(calls) == sent_flagged + 1
+
+    # Once it shows the target, the flag clears.
+    hass.states.async_set(climate, "heat", {"temperature": 25, "current_temperature": 20, "min_temp": 7, "max_temp": 35})
+    tick(1)
+    await hass.async_block_till_done()
+    assert hass.states.get(zone).attributes["luna_unresponsive"] == {}

@@ -476,9 +476,17 @@ export class LunaZoneDialog extends LitElement {
             if (typeof s.attributes.current_temperature === "number") parts.push(`${this.L("now")} ${formatTemp(s.attributes.current_temperature, hass)}`);
             text = parts.join(" · ");
           }
+          const ignored = (this.stateObj?.attributes.luna_unresponsive ?? {})[id];
           return html`<button type="button" class="row" @click=${() => this.moreInfo(id)}>
             ${s ? html`<ha-state-icon .hass=${hass} .stateObj=${s}></ha-state-icon>` : html`<ha-icon icon="mdi:help-circle-outline"></ha-icon>`}
-            <span class="name">${name}</span>
+            <span class="name">
+              ${name}
+              ${ignored !== undefined
+                ? html`<span class="ignored">
+                    <ha-icon icon="mdi:alert-outline"></ha-icon>${this.L("not_taking", { value: formatTemp(ignored, hass) })}
+                  </span>`
+                : nothing}
+            </span>
             <span class="state">${text}</span>
           </button>`;
         })}
@@ -769,6 +777,17 @@ export class LunaZoneDialog extends LitElement {
       color: var(--secondary-text-color);
       text-align: right;
       font-variant-numeric: tabular-nums;
+    }
+    .row .ignored {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      margin-top: 2px;
+      font-size: 12px;
+      font-weight: 600;
+      white-space: normal;
+      color: ${unsafe(LUNA.batteryLow)};
+      --mdc-icon-size: 14px;
     }
     .row .state.warn {
       color: ${unsafe(LUNA.batteryLow)};

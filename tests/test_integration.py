@@ -1019,3 +1019,14 @@ async def test_history_websocket(hass: HomeAssistant, house, freezer, hass_ws_cl
     await client.send_json_auto_id({"type": "luna_climate/history", "hours": 100})
     msg = await client.receive_json()
     assert not msg["success"]  # more than the 48 hours kept
+
+
+async def test_boost_while_away_starts_from_the_schedule(hass: HomeAssistant, house, freezer) -> None:
+    """Boosting when nobody is home warms the room, not the away setpoint."""
+    await goto(hass, freezer, "17:05")
+    await call(hass, "turn_off", {"entity_id": "input_boolean.david_home"}, domain="input_boolean")
+    await goto(hass, freezer, "17:06")
+    assert trv(hass) == ("heat", 16.0)
+    await call(hass, "boost", {"entity_id": WZ, "duration": 30})
+    assert attr(hass, WZ, "luna_source") == "boost"
+    assert trv(hass) == ("heat", 23.5)  # the 21.5 block + 2, not away 16 + 2

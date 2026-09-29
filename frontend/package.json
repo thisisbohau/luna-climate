@@ -1,6 +1,6 @@
 {
   "name": "luna-climate-cards",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "private": true,
   "description": "Lovelace cards for the Luna Climate integration",
   "type": "module",

@@ -114,6 +114,19 @@ TICK = dt.timedelta(minutes=1)
 #: person / device_tracker report ``home``.
 HOME_STATES = frozenset({STATE_ON, STATE_HOME})
 
+#: Setpoint limits of integrations whose climate entities do not declare
+#: their own (Home Assistant then reports a generic 7-35 °C). Tado valves
+#: and thermostats accept 5-25 °C over HomeKit; anything above is rejected.
+KNOWN_LIMITS: dict[str, tuple[float, float]] = {
+    "tado_local": (5.0, 25.0),
+    "tado": (5.0, 25.0),
+}
+
+#: A thermostat still not showing a sent target after this long is flagged.
+UNRESPONSIVE_AFTER = dt.timedelta(minutes=3)
+#: How often a flagged thermostat is sent the command again.
+UNRESPONSIVE_RETRY = dt.timedelta(minutes=10)
+
 SOURCE_BOOST = "boost"
 SOURCE_MANUAL = "manual"
 SOURCE_AWAY = "away"
@@ -210,6 +223,10 @@ class LunaEngine:
         self._humidity_sources: dict[str, list[str]] = {}
         self._battery_sources: dict[str, list[str]] = {}
         self._thermostats: set[str] = set()
+        #: thermostat -> (target sent, first sent, last sent) until it shows it
+        self._pending_target: dict[str, tuple[float, dt.datetime, dt.datetime]] = {}
+        #: thermostats that have not taken a target: entity -> target sent
+        self.unresponsive: dict[str, float] = {}
         #: thermostat -> binary sensor reporting its heating, if it has one
         self._heating_sensors: dict[str, str | None] = {}
         self.presence_entities: list[str] = []
@@ -603,7 +620,7 @@ class LunaEngine:
             return Resolved(self._boost_target[zone.zone_id], SOURCE_BOOST)
         return self.resolve_base(zone)
 
-    def resolve_base(self, zone: ZoneConfig) -> Resolved:
+    def resolve_base(self, zone: ZoneConfig, ignore_away: bool = False) -> Resolved:
         """Resolve a zone as if no boost were running.
 
         Boost builds on this, so a second boost started while one is
@@ -616,7 +633,7 @@ class LunaEngine:
 
         block = self.active_block(zone.zone_id)
 
-        if self.is_away(zone):
+        if not ignore_away and self.is_away(zone):
             # Away only ever lowers the target. An off block (or no
             # schedule) stays off; a lower block keeps its own value.
             away = float(self.store.global_setting(GLOBAL_AWAY_TEMP))
@@ -874,8 +891,7 @@ class LunaEngine:
                 continue
             # Respect what this particular device can actually accept; a
             # Tado valve tops out below our MAX.
-            low = _as_float(state.attributes.get(ATTR_MIN_TEMP)) or ZONE_MIN_TEMP
-            high = _as_float(state.attributes.get(ATTR_MAX_TEMP)) or ZONE_MAX_TEMP
+            low, high = self._device_limits(entity_id, state)
             clamped = min(max(target, low), high)
 
             if state.state == HVACMode.OFF:
@@ -886,12 +902,56 @@ class LunaEngine:
                 )
 
             current = _as_float(state.attributes.get(ATTR_TEMPERATURE))
-            if current is None or abs(current - clamped) > 0.05:
+            if current is not None and abs(current - clamped) <= 0.05:
+                self._pending_target.pop(entity_id, None)
+                if self.unresponsive.pop(entity_id, None) is not None:
+                    _LOGGER.info("%s accepts its target again", entity_id)
+                continue
+            if self._should_send(entity_id, clamped):
                 await self._call(
                     CLIMATE_DOMAIN,
                     SERVICE_SET_TEMPERATURE,
                     {ATTR_ENTITY_ID: entity_id, ATTR_TEMPERATURE: clamped},
                 )
+
+    def _device_limits(self, entity_id: str, state: State) -> tuple[float, float]:
+        """The setpoint range a thermostat really accepts."""
+        low = _as_float(state.attributes.get(ATTR_MIN_TEMP)) or ZONE_MIN_TEMP
+        high = _as_float(state.attributes.get(ATTR_MAX_TEMP)) or ZONE_MAX_TEMP
+        entry = er.async_get(self.hass).async_get(entity_id)
+        if entry is not None and entry.platform in KNOWN_LIMITS:
+            known_low, known_high = KNOWN_LIMITS[entry.platform]
+            low, high = max(low, known_low), min(high, known_high)
+        return low, high
+
+    def _should_send(self, entity_id: str, value: float) -> bool:
+        """Decide whether to (re)send a target, and notice ignored ones.
+
+        A thermostat that still shows another target a few minutes after
+        being sent one is flagged as not accepting it (and logged once);
+        from then on the command is repeated only every ten minutes rather
+        than every minute, so a device that refuses a value is not flooded.
+        """
+        now = dt_util.utcnow()
+        pending = self._pending_target.get(entity_id)
+        if pending is None or abs(pending[0] - value) > 0.05:
+            self._pending_target[entity_id] = (value, now, now)
+            return True
+        _value, first, last = pending
+        if now - first >= UNRESPONSIVE_AFTER and entity_id not in self.unresponsive:
+            self.unresponsive[entity_id] = value
+            _LOGGER.warning(
+                "%s has not taken the target %.1f °C for %d minutes; check that "
+                "device's integration log (it may reject the value)",
+                entity_id,
+                value,
+                int((now - first).total_seconds() // 60),
+            )
+        retry = UNRESPONSIVE_RETRY if entity_id in self.unresponsive else TICK
+        if now - last >= retry - dt.timedelta(seconds=5):
+            self._pending_target[entity_id] = (value, first, now)
+            return True
+        return False
 
     async def _apply_linked_devices(
         self, zone: ZoneConfig, resolved: Resolved
@@ -1037,7 +1097,9 @@ class LunaEngine:
 
         target: str | float
         if temperature is None:
-            base = self.resolve_base(zone)
+            # From what the schedule (or manual) says, not the away
+            # temperature: boosting while away means "warm this room now".
+            base = self.resolve_base(zone, ignore_away=True)
             if base.is_off or base.is_max or base.target is None:
                 target = VALUE_MAX
             else:

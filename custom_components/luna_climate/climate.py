@@ -124,6 +124,11 @@ class LunaZoneClimate(LunaZoneEntity, ClimateEntity):
             "luna_battery_low": self.engine.battery_low(self.zone.zone_id),
             "luna_battery_count": len(self.engine.battery_status(self.zone.zone_id)),
             "luna_heating_today": self.engine.history.today_hours(self.zone.zone_id),
+            "luna_unresponsive": {
+                entity_id: value
+                for entity_id, value in self.engine.unresponsive.items()
+                if entity_id in self.zone.thermostats
+            },
             "luna_heating_average": self.engine.history.average_hours(self.zone.zone_id),
         }
         if resolved.block is not None:
