@@ -5,12 +5,14 @@ doing right now and pushes that out to the underlying devices.
 
 Resolution order, highest priority first:
 
-1. **Boost** -- a temporary target with an expiry.
-2. **Manual mode** -- the zone's own setpoint, schedule ignored.
-3. **Away** -- every household presence tracker says nobody is home, the
+1. **Pause** -- heating off for a while ("too warm"), until a set time or
+   the next schedule block.
+2. **Boost** -- a temporary target with an expiry.
+3. **Manual mode** -- the zone's own setpoint, schedule ignored.
+4. **Away** -- every household presence tracker says nobody is home, the
    zone follows away, and precomfort is not suppressing it. Lowers the
    target to the global away temperature; an off block stays off.
-4. **Schedule** -- the block in force right now, from the zone's workday
+5. **Schedule** -- the block in force right now, from the zone's workday
    or free-day schedule depending on what kind of day it is.
 
 The resolved value is one of ``off``, ``max`` or a target temperature.
@@ -18,6 +20,12 @@ Thermostats receive a setpoint and regulate themselves. Linked devices
 (a towel warmer, a panel heater) have no internal loop, so the engine runs
 a bang-bang controller for them against the zone's measured temperature,
 with a deadband and a minimum cycle time.
+
+Between resolving and applying sits the open-window damper (see
+``monitor.py``): after a sharp temperature drop it holds heating off and
+then raises the setpoint gradually, so a window opened for a few minutes
+does not send the valves to full blast. After applying, every zone's
+health is re-evaluated -- whether it reaches, and keeps, its target.
 """
 
 from __future__ import annotations
@@ -81,9 +89,15 @@ from .const import (
     MAX_TEMP,
     MODE_AUTO,
     MODE_MANUAL,
+    PAUSE_30,
+    PAUSE_60,
+    PAUSE_NEXT_BLOCK,
     SET_BOOST_OFFSET,
     SET_HYSTERESIS,
     SET_MIN_CYCLE,
+    SET_OVERSHOOT,
+    SET_REACH_TIMEOUT,
+    SET_WINDOW_DROP,
     SIGNAL_UPDATE,
     VALUE_MAX,
     VALUE_OFF,
@@ -93,6 +107,15 @@ from .const import (
     ZONE_MIN_TEMP,
 )
 from .history import LunaHistory, Reading
+from .monitor import (
+    SUSPEND_MAX,
+    SUSPEND_OFF,
+    SUSPEND_PAUSE,
+    SUSPEND_WINDOW,
+    HealthTracker,
+    TemperatureTrail,
+    WindowDamper,
+)
 from .schedule import (
     DAY_FREE,
     DAY_WORKDAY,
@@ -127,6 +150,7 @@ UNRESPONSIVE_AFTER = dt.timedelta(minutes=3)
 #: How often a flagged thermostat is sent the command again.
 UNRESPONSIVE_RETRY = dt.timedelta(minutes=10)
 
+SOURCE_PAUSE = "pause"
 SOURCE_BOOST = "boost"
 SOURCE_MANUAL = "manual"
 SOURCE_AWAY = "away"
@@ -229,6 +253,12 @@ class LunaEngine:
         self.unresponsive: dict[str, float] = {}
         #: thermostat -> binary sensor reporting its heating, if it has one
         self._heating_sensors: dict[str, str | None] = {}
+        self._pause_until: dict[str, dt.datetime] = {}
+        self._pause_kind: dict[str, str] = {}
+        self._pause_timers: dict[str, Any] = {}
+        self._trails: dict[str, TemperatureTrail] = {}
+        self._windows: dict[str, WindowDamper] = {}
+        self._health: dict[str, HealthTracker] = {}
         self.presence_entities: list[str] = []
         self.workday_entity: str | None = None
         self.workday_offset: str = WORKDAY_TOMORROW
@@ -256,6 +286,7 @@ class LunaEngine:
             else WORKDAY_TOMORROW
         )
         self.set_zones(zones, presence)
+        self._restore_pauses()
         await self._async_record_workday()
         await self.history.async_load()
         self.history.keep_only(set(self.zones))
@@ -334,6 +365,9 @@ class LunaEngine:
         for timer in self._boost_timers.values():
             timer()
         self._boost_timers.clear()
+        for timer in self._pause_timers.values():
+            timer()
+        self._pause_timers.clear()
         for timer in self._pending_cycle.values():
             timer()
         self._pending_cycle.clear()
@@ -615,6 +649,8 @@ class LunaEngine:
 
     def resolve(self, zone: ZoneConfig) -> Resolved:
         """Work out what this zone should be doing right now."""
+        if self.pause_ends_at(zone.zone_id) is not None:
+            return Resolved(VALUE_OFF, SOURCE_PAUSE)
         until = self._boost_until.get(zone.zone_id)
         if until is not None and dt_util.utcnow() < until:
             return Resolved(self._boost_target[zone.zone_id], SOURCE_BOOST)
@@ -866,10 +902,118 @@ class LunaEngine:
         async_dispatcher_send(self.hass, SIGNAL_UPDATE)
 
     async def async_apply_zone(self, zone: ZoneConfig) -> None:
-        """Push a zone's resolved state out to its devices."""
+        """Push a zone's resolved state out to its devices.
+
+        The resolved state goes through the open-window damper first, and
+        the zone's health is re-evaluated afterwards.
+        """
+        now = dt_util.utcnow()
         resolved = self.resolve(zone)
-        await self._apply_thermostats(zone, resolved)
-        await self._apply_linked_devices(zone, resolved)
+        measured = self.measured_temperature(zone)
+        trail = self._trails.setdefault(zone.zone_id, TemperatureTrail())
+        if measured is not None:
+            trail.add(now, measured)
+        heading = None if resolved.is_off else self.heading_target(zone, resolved)
+        damper = self._windows.setdefault(zone.zone_id, WindowDamper())
+        was_open = damper.state is not None
+        damper.update(
+            trail, measured, now, float(self.store.setting(zone.zone_id, SET_WINDOW_DROP)), heading
+        )
+        if damper.state is not None and not was_open:
+            _LOGGER.info(
+                "%s: temperature fell sharply (window open?); holding heating off", zone.name
+            )
+        elif was_open and damper.state is None:
+            _LOGGER.debug("%s: open-window recovery finished", zone.name)
+
+        effective = self.effective(zone, resolved, heading)
+        await self._apply_thermostats(zone, effective)
+        await self._apply_linked_devices(zone, effective)
+        self._update_health(zone, resolved, heading, measured, now)
+
+    def heading_target(self, zone: ZoneConfig, resolved: Resolved) -> float | None:
+        """The temperature the zone can actually aim for.
+
+        The resolved target, limited to what the zone's thermostats accept
+        -- a ``max`` block on a Tado zone heads for 25 °C, not 27.
+        """
+        target = resolved.target
+        if target is None:
+            return None
+        for entity_id in zone.thermostats:
+            state = self.hass.states.get(entity_id)
+            if state is None:
+                continue
+            _low, high = self._device_limits(entity_id, state)
+            target = min(target, high)
+        return target
+
+    def effective(
+        self, zone: ZoneConfig, resolved: Resolved, heading: float | None = None
+    ) -> Resolved:
+        """What is really sent: the resolved state after window damping."""
+        damper = self._windows.get(zone.zone_id)
+        if resolved.is_off or damper is None or damper.state is None:
+            return resolved
+        if heading is None:
+            heading = self.heading_target(zone, resolved)
+        if heading is None:
+            return resolved
+        capped = damper.cap(heading)
+        if capped is None:
+            return Resolved(VALUE_OFF, resolved.source, resolved.block)
+        if capped >= heading - 0.05:
+            return resolved
+        return Resolved(capped, resolved.source, resolved.block)
+
+    def window_state(self, zone_id: str) -> dict[str, Any] | None:
+        """The detected open window of a zone, or ``None``."""
+        damper = self._windows.get(zone_id)
+        if damper is None or damper.state is None:
+            return None
+        return damper.state.as_dict()
+
+    # -- health -----------------------------------------------------------
+
+    def _update_health(
+        self,
+        zone: ZoneConfig,
+        resolved: Resolved,
+        heading: float | None,
+        measured: float | None,
+        now: dt.datetime,
+    ) -> None:
+        tracker = self._health.setdefault(zone.zone_id, HealthTracker())
+        suspended: str | None = None
+        if resolved.source == SOURCE_PAUSE:
+            suspended = SUSPEND_PAUSE
+        elif resolved.is_off:
+            suspended = SUSPEND_OFF
+        elif self.window_state(zone.zone_id) is not None:
+            suspended = SUSPEND_WINDOW
+        elif resolved.is_max:
+            # "Heat unconditionally" has no temperature to reach.
+            suspended = SUSPEND_MAX
+        before = tracker.state
+        state = tracker.update(
+            now,
+            heading,
+            measured,
+            self.zone_is_heating(zone),
+            dt.timedelta(minutes=float(self.store.setting(zone.zone_id, SET_REACH_TIMEOUT))),
+            float(self.store.setting(zone.zone_id, SET_OVERSHOOT)),
+            any(entity_id in self.unresponsive for entity_id in zone.thermostats),
+            suspended,
+        )
+        if state != before:
+            _LOGGER.info("%s: health %s -> %s", zone.name, before, state)
+
+    def health(self, zone_id: str) -> dict[str, Any]:
+        """A zone's health: state, since when, and the numbers behind it."""
+        tracker = self._health.get(zone_id)
+        if tracker is None:
+            return HealthTracker().as_dict()
+        return tracker.as_dict()
 
     async def _apply_thermostats(self, zone: ZoneConfig, resolved: Resolved) -> None:
         for entity_id in zone.thermostats:
@@ -1082,7 +1226,8 @@ class LunaEngine:
         """Boost a zone for a number of minutes.
 
         Without an explicit temperature the boost adds the zone's offset to
-        its underlying target, ignoring any boost already running, so
+        its underlying target, or to the room temperature when the room is
+        already warmer, ignoring any boost already running, so
         repeated taps restart the timer rather than ratcheting the
         temperature up. A zone that is off, or already at max, boosts to
         max.
@@ -1103,11 +1248,19 @@ class LunaEngine:
             if base.is_off or base.is_max or base.target is None:
                 target = VALUE_MAX
             else:
+                # Above whichever is higher, the target or the room: a
+                # room already at (or above) its target would otherwise get
+                # a boost the thermostat never acts on.
                 offset = float(self.store.setting(zone_id, SET_BOOST_OFFSET))
-                target = min(base.target + offset, ZONE_MAX_TEMP)
+                floor = base.target
+                if (measured := self.measured_temperature(zone)) is not None:
+                    floor = max(floor, measured)
+                target = min(round((floor + offset) * 2) / 2, ZONE_MAX_TEMP)
         else:
             target = normalise_target(temperature)
 
+        if self._drop_pause(zone_id):
+            await self.store.async_save()
         now = dt_util.utcnow()
         until = now + dt.timedelta(minutes=minutes)
         self._boost_started[zone_id] = now
@@ -1139,6 +1292,105 @@ class LunaEngine:
         self._boost_started.pop(zone_id, None)
         self._boost_target.pop(zone_id, None)
 
+    # -- heating pause ----------------------------------------------------
+
+    def pause_ends_at(self, zone_id: str) -> dt.datetime | None:
+        """When the zone's heating pause ends, or ``None``."""
+        until = self._pause_until.get(zone_id)
+        if until is None or dt_util.utcnow() >= until:
+            return None
+        return until
+
+    def pause_kind(self, zone_id: str) -> str | None:
+        """How the running pause was started: 30, 60, next_block or custom."""
+        if self.pause_ends_at(zone_id) is None:
+            return None
+        return self._pause_kind.get(zone_id)
+
+    async def async_pause(self, zone_id: str, minutes: float | None = None) -> None:
+        """Turn a zone's heating off for a while -- it is just too warm.
+
+        With ``minutes`` the pause lasts that long; without, it lasts until
+        the next schedule block starts. Either way the zone then returns to
+        whatever is in force at that moment. A running boost ends: pausing
+        is the more recent, explicit instruction.
+        """
+        if zone_id not in self.zones:
+            raise ValueError(f"Unknown zone: {zone_id}")
+        now = dt_util.utcnow()
+        if minutes is None:
+            block = self.active_block(zone_id)
+            if block is None or block.end is None:
+                raise ValueError(
+                    "This zone has no upcoming schedule block; pause it for a duration instead"
+                )
+            until = dt_util.as_utc(block.end)
+            kind = PAUSE_NEXT_BLOCK
+        else:
+            until = now + dt.timedelta(minutes=minutes)
+            kind = {30: PAUSE_30, 60: PAUSE_60}.get(round(minutes), "custom")
+            if abs(minutes - round(minutes)) > 1e-6:
+                kind = "custom"
+        if until <= now:
+            raise ValueError("The pause would already be over")
+        self._drop_boost(zone_id)
+        self._set_pause(zone_id, until, kind)
+        await self.store.async_save()
+        await self.async_apply_all()
+
+    async def async_cancel_pause(self, zone_id: str) -> None:
+        """End a heating pause early."""
+        if self._drop_pause(zone_id):
+            await self.store.async_save()
+        await self.async_apply_all()
+
+    def _set_pause(self, zone_id: str, until: dt.datetime, kind: str) -> None:
+        if (timer := self._pause_timers.pop(zone_id, None)) is not None:
+            timer()
+        self._pause_until[zone_id] = until
+        self._pause_kind[zone_id] = kind
+        state = self.store.zone(zone_id)
+        state["pause_until"] = until.isoformat()
+        state["pause_kind"] = kind
+
+        @callback
+        def _expire(_now: dt.datetime) -> None:
+            self._pause_timers.pop(zone_id, None)
+            self._drop_pause(zone_id)
+            self.hass.async_create_task(self._async_after_pause())
+
+        self._pause_timers[zone_id] = async_track_point_in_utc_time(self.hass, _expire, until)
+
+    async def _async_after_pause(self) -> None:
+        await self.store.async_save()
+        await self.async_apply_all()
+
+    def _drop_pause(self, zone_id: str) -> bool:
+        """Forget a zone's pause. Returns True if the store changed."""
+        if (timer := self._pause_timers.pop(zone_id, None)) is not None:
+            timer()
+        self._pause_until.pop(zone_id, None)
+        self._pause_kind.pop(zone_id, None)
+        if zone_id not in self.zones:
+            return False
+        state = self.store.zone(zone_id)
+        changed = state.get("pause_until") is not None
+        state["pause_until"] = None
+        state["pause_kind"] = None
+        return changed
+
+    def _restore_pauses(self) -> None:
+        """Pick up pauses that were running before a restart."""
+        now = dt_util.utcnow()
+        for zone_id in self.zones:
+            state = self.store.zone(zone_id)
+            until = dt_util.parse_datetime(state.get("pause_until") or "")
+            if until is not None and until > now:
+                self._set_pause(zone_id, until, state.get("pause_kind") or "custom")
+            else:
+                state["pause_until"] = None
+                state["pause_kind"] = None
+
     # -- manual control ---------------------------------------------------
 
     async def async_set_manual(self, zone_id: str, value: Any) -> None:
@@ -1155,13 +1407,15 @@ class LunaEngine:
         state["mode"] = MODE_MANUAL
         state["manual_temp"] = normalise_target(value)
         self._drop_boost(zone_id)
+        self._drop_pause(zone_id)
         await self.store.async_save()
         await self.async_apply_all()
 
     async def async_resume_schedule(self, zone_id: str) -> None:
-        """Hand a zone back to its schedule."""
+        """Hand a zone back to its schedule, ending any pause."""
         if zone_id not in self.zones:
             raise ValueError(f"Unknown zone: {zone_id}")
+        self._drop_pause(zone_id)
         self.store.zone(zone_id)["mode"] = MODE_AUTO
         await self.store.async_save()
         await self.async_apply_all()

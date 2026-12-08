@@ -292,3 +292,38 @@ async def test_tado_limits_and_ignored_commands(hass: HomeAssistant, freezer) ->
     tick(1)
     await hass.async_block_till_done()
     assert hass.states.get(zone).attributes["luna_unresponsive"] == {}
+
+
+async def test_boost_from_a_room_already_warm(hass: HomeAssistant) -> None:
+    """A room already above its target boosts from the room temperature, so
+    the thermostat actually heats (clamped to what Tado accepts)."""
+    from pytest_homeassistant_custom_component.common import async_mock_service
+
+    tado = MockConfigEntry(domain="tado_local", title="Tado")
+    tado.add_to_hass(hass)
+    zone_dev = _device(hass, tado, "zone 1")
+    climate = er.async_get(hass).async_get_or_create(
+        "climate", "tado_local", "zone1", device_id=zone_dev.id, config_entry=tado
+    ).entity_id
+    hass.states.async_set(climate, "heat", {"temperature": 22, "current_temperature": 22.2})
+    await _setup_luna(
+        hass,
+        {"zone_id": "sz", "name": "Schlafzimmer", "thermostats": [climate], "temp_sensors": [], "linked_devices": []},
+    )
+    calls = async_mock_service(hass, "climate", "set_temperature")
+    async_mock_service(hass, "climate", "set_hvac_mode")
+    zone = "climate.luna_schlafzimmer"
+    await hass.services.async_call("luna_climate", "set_target", {"entity_id": zone, "value": 21}, blocking=True)
+    await hass.async_block_till_done()
+
+    # Target 21, room 22.2: +2 on the room, not on the target.
+    await hass.services.async_call("luna_climate", "boost", {"entity_id": zone, "duration": 30}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(zone).attributes["luna_value"] == 24.0
+    assert calls[-1].data["temperature"] == 24.0
+
+    # Room at 24.4: 26.5 becomes Tado's 25.
+    hass.states.async_set(climate, "heat", {"temperature": 24, "current_temperature": 24.4})
+    await hass.services.async_call("luna_climate", "boost", {"entity_id": zone, "duration": 30}, blocking=True)
+    await hass.async_block_till_done()
+    assert calls[-1].data["temperature"] == 25.0

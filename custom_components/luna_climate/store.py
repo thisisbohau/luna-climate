@@ -26,13 +26,19 @@ from .const import (
     DEFAULT_BOOST_OFFSET,
     DEFAULT_HYSTERESIS,
     DEFAULT_MIN_CYCLE,
+    DEFAULT_OVERSHOOT,
     DEFAULT_PRECOMFORT_TIMEOUT,
+    DEFAULT_REACH_TIMEOUT,
+    DEFAULT_WINDOW_DROP,
     GLOBAL_AWAY_TEMP,
     GLOBAL_PRECOMFORT_TIMEOUT,
     MODE_AUTO,
     SET_BOOST_OFFSET,
     SET_HYSTERESIS,
     SET_MIN_CYCLE,
+    SET_OVERSHOOT,
+    SET_REACH_TIMEOUT,
+    SET_WINDOW_DROP,
     STORAGE_KEY,
     STORAGE_VERSION,
 )
@@ -51,10 +57,17 @@ def default_zone_state() -> dict[str, Any]:
         "schedules": {DAY_WORKDAY: [], DAY_FREE: []},
         "mode": MODE_AUTO,
         "manual_temp": 21.0,
+        # A heating pause survives a restart: ISO timestamp (UTC) and how
+        # it was started (one of PAUSE_OPTIONS, or "custom").
+        "pause_until": None,
+        "pause_kind": None,
         "settings": {
             SET_HYSTERESIS: DEFAULT_HYSTERESIS,
             SET_MIN_CYCLE: DEFAULT_MIN_CYCLE,
             SET_BOOST_OFFSET: DEFAULT_BOOST_OFFSET,
+            SET_REACH_TIMEOUT: DEFAULT_REACH_TIMEOUT,
+            SET_OVERSHOOT: DEFAULT_OVERSHOOT,
+            SET_WINDOW_DROP: DEFAULT_WINDOW_DROP,
         },
     }
 

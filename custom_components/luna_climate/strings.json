@@ -112,6 +112,15 @@
           "auto": "Schedule",
           "manual": "Manual"
         }
+      },
+      "zone_pause": {
+        "name": "Heating pause",
+        "state": {
+          "off": "Off",
+          "30": "30 minutes",
+          "60": "60 minutes",
+          "next_block": "Until next block"
+        }
       }
     },
     "number": {
@@ -129,6 +138,15 @@
       },
       "precomfort_timeout": {
         "name": "Precomfort timeout"
+      },
+      "reach_timeout": {
+        "name": "Time to reach target"
+      },
+      "overshoot_threshold": {
+        "name": "Overshoot threshold"
+      },
+      "window_drop": {
+        "name": "Window detection: temperature drop"
       }
     },
     "sensor": {
@@ -147,6 +165,16 @@
       },
       "heating_today": {
         "name": "Heating today"
+      },
+      "health": {
+        "name": "Health",
+        "state": {
+          "ok": "OK",
+          "not_reaching": "Not reaching target",
+          "overshoot": "Overshooting",
+          "unresponsive": "Unresponsive",
+          "unknown": "Unknown"
+        }
       }
     },
     "binary_sensor": {
@@ -155,6 +183,9 @@
       },
       "zone_battery": {
         "name": "Battery"
+      },
+      "zone_window": {
+        "name": "Window open (detected)"
       }
     },
     "button": {
@@ -231,6 +262,20 @@
     "resume_schedule": {
       "name": "Resume schedule",
       "description": "Hands a zone back to its schedule."
+    },
+    "pause": {
+      "name": "Pause heating",
+      "description": "Turns a zone's heating off because it is too warm -- for a duration, or without one until the next schedule block. Afterwards whatever is in force at that moment applies again. A running boost ends.",
+      "fields": {
+        "duration": {
+          "name": "Duration",
+          "description": "Length of the pause in minutes. Leave empty to pause until the next block."
+        }
+      }
+    },
+    "cancel_pause": {
+      "name": "End heating pause",
+      "description": "Ends a running heating pause early."
     }
   },
   "selector": {

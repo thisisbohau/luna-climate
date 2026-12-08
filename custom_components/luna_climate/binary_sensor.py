@@ -1,5 +1,5 @@
 """Binary sensors: the household's home/away state, and each zone's
-battery status."""
+battery status and detected open window."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ async def async_setup_entry(
     engine: LunaEngine = entry.runtime_data.engine
     entities: list[BinarySensorEntity] = [LunaHome(engine)]
     entities.extend(LunaZoneBattery(engine, zone) for zone in engine.zones.values())
+    entities.extend(LunaZoneWindow(engine, zone) for zone in engine.zones.values())
     async_add_entities(entities)
 
 
@@ -93,4 +94,39 @@ class LunaZoneBattery(LunaZoneEntity, BinarySensorEntity):
             "luna_battery_count": len(batteries),
             "luna_low_count": sum(1 for item in batteries if item["low"]),
             "luna_warn_threshold": BATTERY_WARN_THRESHOLD,
+        }
+
+
+class LunaZoneWindow(LunaZoneEntity, BinarySensorEntity):
+    """On while heating is held off because the temperature fell sharply.
+
+    Detected from the temperature alone (see ``monitor.py``), so it works
+    without a window contact. Once the drop has stopped the sensor turns
+    off and the zone recovers gently; ``luna_phase`` reads ``ramp`` then and
+    ``luna_setpoint`` is the capped setpoint actually sent.
+    """
+
+    _attr_translation_key = "zone_window"
+    _attr_device_class = BinarySensorDeviceClass.WINDOW
+
+    def __init__(self, engine: LunaEngine, zone: ZoneConfig) -> None:
+        """Set up the sensor."""
+        super().__init__(engine, zone, "window")
+
+    @property
+    def is_on(self) -> bool:
+        """True while heating is held off for an open window."""
+        window = self.engine.window_state(self.zone.zone_id)
+        return window is not None and window["phase"] == "hold"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Hold or ramp, since when, the low point and the capped setpoint."""
+        window = self.engine.window_state(self.zone.zone_id) or {}
+        return {
+            "luna_phase": window.get("phase"),
+            "luna_since": window.get("since"),
+            "luna_low": window.get("low"),
+            "luna_ramp_since": window.get("ramp_since"),
+            "luna_setpoint": window.get("setpoint"),
         }
