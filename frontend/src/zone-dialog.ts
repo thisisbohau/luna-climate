@@ -254,7 +254,7 @@ export class LunaZoneDialog extends LitElement {
     const valid = stateObj && isLunaZone(stateObj);
     const zone = valid ? readZone(stateObj) : undefined;
     const color = zone ? zoneColor(zone) : LUNA.off;
-    const style = `--zone-color: ${color}; --zone-shape: ${tint(color, 16)};`;
+    const style = `--zone-color: ${color}; --zone-shape: ${tint(color, 20)}; --zone-soft: ${tint(color, 10)}; --zone-line: ${tint(color, 40)};`;
 
     return html`
       <div class="backdrop" @click=${() => this.close()}></div>
@@ -313,8 +313,8 @@ export class LunaZoneDialog extends LitElement {
           ? html`<div class="confirm" role="alertdialog" aria-live="assertive">
               <span>${this.L("unsaved")}</span>
               <div>
-                <button type="button" class="ghost" @click=${() => (this.confirmClose = false)}>${this.L("keep_editing")}</button>
-                <button type="button" class="danger" @click=${() => this.close(true)}>${this.L("discard_close")}</button>
+                <button type="button" class="chip" @click=${() => (this.confirmClose = false)}>${this.L("keep_editing")}</button>
+                <button type="button" class="chip danger" @click=${() => this.close(true)}>${this.L("discard_close")}</button>
               </div>
             </div>`
           : nothing}
@@ -323,66 +323,117 @@ export class LunaZoneDialog extends LitElement {
     `;
   }
 
+  /** The progress ring of the hero: the boost's remaining time while boosting, a full ring while heating. */
+  private renderRing(zone: ReturnType<typeof readZone>, boosting: boolean) {
+    const C = 276.5;
+    let pct = 0;
+    if (boosting && zone.boostEndsAt) {
+      const total = zone.boostStartedAt ? zone.boostEndsAt - zone.boostStartedAt : 0;
+      pct = total > 0 ? Math.max(0, Math.min(1, (zone.boostEndsAt - Date.now()) / total)) : 1;
+    } else if (zone.heating) pct = 1;
+    return html`<div class="ring">
+      <svg viewBox="0 0 100 100" aria-hidden="true">
+        <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(255,255,255,.1)" stroke-width="8"></circle>
+        <circle
+          class="arc"
+          cx="50"
+          cy="50"
+          r="44"
+          fill="none"
+          stroke-width="8"
+          stroke-linecap="round"
+          stroke-dasharray=${`${(C * pct).toFixed(1)} ${C}`}
+          style=${pct > 0 ? "" : "opacity:0"}
+        ></circle>
+      </svg>
+      <div class="mid">
+        <b>${zone.current !== undefined ? formatTemp(zone.current, this.hass) : "–"}</b>
+        <span>${this.L("current")}</span>
+      </div>
+    </div>`;
+  }
+
   private renderOverview(zone: ReturnType<typeof readZone>) {
     const hass = this.hass!;
     const L = this.L.bind(this);
     const boosting = isBoosting(zone);
     const left = boosting ? Math.max(0, zone.boostEndsAt! - Date.now()) : 0;
     const secs = Math.floor(left / 1000);
+    const clock = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
     const home = this.globalEntity("home");
     const away = this.globalEntity("away_temp");
     const dayType = this.globalEntity("day_type");
     const battery = this.batteryState();
     const batteries = (battery?.attributes.luna_batteries ?? []) as BatteryItem[];
     const lowCount = batteries.filter((b) => b.low).length;
+    const attrs = this.stateObj?.attributes ?? {};
+    const heatHours = attrs.luna_heating_average ?? attrs.luna_heating_today;
 
-    const stat = (label: StringKey, value: string, icon?: string) =>
-      html`<div class="stat">
-        <span class="label">${L(label)}</span>
-        <span class="value">${icon ? html`<ha-icon .icon=${icon}></ha-icon>` : nothing}${value}</span>
-      </div>`;
+    const kv = (label: StringKey, value: string, icon: string, entity?: string) =>
+      html`<button type="button" class="kv" ?disabled=${!entity} @click=${() => entity && this.moreInfo(entity)}>
+        <span><ha-icon .icon=${icon}></ha-icon>${L(label)}</span>
+        <b>${value}</b>
+      </button>`;
+
+    const status = zone.value === "off" ? L("off") : zone.heating ? L("heating") : L("idle");
 
     return html`
-      <section class="stats">
-        ${stat("current", zone.current !== undefined ? formatTemp(zone.current, hass) : "–", zone.heating ? "mdi:fire" : undefined)}
-        ${stat("target", formatTemp(zone.value, hass))}
-        ${zone.humidity !== undefined ? stat("humidity", formatHumidity(zone.humidity, hass), "mdi:water-percent") : nothing}
-        ${stat("mode", L(SOURCE_LABEL[zone.source] ?? "schedule"))}
-        ${this.stateObj?.attributes.luna_heating_average != null || this.stateObj?.attributes.luna_heating_today != null
-          ? stat(
-              this.stateObj?.attributes.luna_heating_average != null ? "heating_avg" : "heating_today_short",
-              `${Number(this.stateObj?.attributes.luna_heating_average ?? this.stateObj?.attributes.luna_heating_today).toLocaleString(hass.locale?.language ?? "en", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} h`,
-              "mdi:fire-circle",
-            )
-          : nothing}
+      <section class="hero">
+        ${this.renderRing(zone, boosting)}
+        <div class="big">
+          <b>${L("target")} ${formatTemp(zone.value, hass)}</b>
+          <span>${status} · ${L(SOURCE_LABEL[zone.source] ?? "schedule")}</span>
+          ${boosting ? html`<span>${L("boost")} · ${clock}</span>` : zone.precomfort ? html`<span>${L("precomfort")}</span>` : nothing}
+        </div>
       </section>
 
-      <section class="actions">
+      <section>
+        <h3>${L("details")}</h3>
+        <div class="grid">
+          ${zone.humidity !== undefined ? kv("humidity", formatHumidity(zone.humidity, hass), "mdi:water-percent") : nothing}
+          ${heatHours != null
+            ? kv(
+                attrs.luna_heating_average != null ? "heating_avg" : "heating_today_short",
+                `${Number(heatHours).toLocaleString(hass.locale?.language ?? "en", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} h`,
+                "mdi:fire-circle",
+              )
+            : nothing}
+          ${dayType ? kv("day_type", this.dayName(dayType.state as DayType), "mdi:calendar-week", dayType.entity_id) : nothing}
+        </div>
+      </section>
+
+      <section>
+        <h3>${L("boost")}</h3>
         ${boosting
-          ? html`<button type="button" class="action boosting" @click=${() => this.service("cancel_boost")}>
-              <ha-icon icon="mdi:fire"></ha-icon>${L("boost")} · ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}
-              <span class="muted">${L("cancel")}</span>
-            </button>`
-          : [30, 60].map(
-              (d) => html`<button type="button" class="action" @click=${() => this.service("boost", { duration: d })}>
-                <ha-icon icon="mdi:fire"></ha-icon>${L("boost_for", { min: d })}
-              </button>`,
-            )}
+          ? html`<div class="plan">
+              <ha-icon icon="mdi:fire"></ha-icon>
+              <span class="t"><b>${L("boost")} · ${clock}</b><span>${L("target")} ${formatTemp(zone.value, hass)}</span></span>
+              <button type="button" class="chip" @click=${() => this.service("cancel_boost")}>${L("cancel")}</button>
+            </div>`
+          : html`<div class="grid">
+              ${[30, 60].map(
+                (d) => html`<button type="button" class="pre" @click=${() => this.service("boost", { duration: d })}>
+                  <ha-icon icon="mdi:fire"></ha-icon><b>${L("boost_for", { min: d })}</b>
+                </button>`,
+              )}
+            </div>`}
         ${zone.source === "manual"
-          ? html`<button type="button" class="action" @click=${() => this.service("resume_schedule")}>
-              <ha-icon icon="mdi:calendar-clock"></ha-icon>${L("resume")}
-            </button>`
+          ? html`<div class="rows gap">
+              <button type="button" class="row" @click=${() => this.service("resume_schedule")}>
+                <ha-icon icon="mdi:calendar-clock"></ha-icon><span class="name">${L("manual_paused")}</span><span class="go">${L("resume")}</span>
+              </button>
+            </div>`
           : nothing}
       </section>
 
-      <section class="group">
+      <section>
         <h3>${L("home")}</h3>
-        <div class="list">
+        <div class="rows">
           ${home
             ? html`<button type="button" class="row" @click=${() => this.moreInfo(home.entity_id)}>
                 <ha-icon .icon=${home.state === "on" ? "mdi:home-account" : "mdi:home-export-outline"}></ha-icon>
                 <span class="name">${home.state === "on" ? L("home") : L("everyone_away")}</span>
-                <span class="state">${this.stateObj?.attributes.luna_away_enabled === false ? L("not_following_away") : L("follows_away")}</span>
+                <span class="state">${attrs.luna_away_enabled === false ? L("not_following_away") : L("follows_away")}</span>
               </button>`
             : html`<div class="row static"><span class="name">${L("none")}</span></div>`}
           ${away
@@ -409,11 +460,11 @@ export class LunaZoneDialog extends LitElement {
       </section>
 
       ${this.renderDevices(L("thermostats_title"), zone.thermostats)}
-      ${this.renderDevices(L("sensors_title"), (this.stateObj?.attributes.luna_temp_sensors as string[]) ?? [])}
+      ${this.renderDevices(L("sensors_title"), (attrs.luna_temp_sensors as string[]) ?? [])}
       ${this.renderDevices(L("linked_title"), zone.linkedDevices)}
 
       ${batteries.length
-        ? html`<section class="group">
+        ? html`<section>
             <h3>
               ${L("batteries")}
               <span class="status ${lowCount ? "low" : "ok"}">
@@ -421,7 +472,7 @@ export class LunaZoneDialog extends LitElement {
                 ${lowCount ? L("batteries_low", { count: lowCount }) : L("battery_ok")}
               </span>
             </h3>
-            <div class="list">
+            <div class="rows">
               ${batteries.map((b) => {
                 const text =
                   b.low === null ? L("unavailable") : b.level !== undefined ? `${Math.round(b.level)}%` : b.low ? L("battery_low") : "OK";
@@ -438,9 +489,9 @@ export class LunaZoneDialog extends LitElement {
           </section>`
         : nothing}
 
-      <section class="group">
+      <section>
         <h3>${L("settings")}</h3>
-        <div class="list">
+        <div class="rows">
           ${SETTINGS.map(({ key, label }) => {
             const id = this.settingEntity(key);
             const s = id ? hass.states[id] : undefined;
@@ -454,7 +505,7 @@ export class LunaZoneDialog extends LitElement {
         </div>
       </section>
 
-      <button type="button" class="link" @click=${() => this.moreInfo(this.entityId!)}>
+      <button type="button" class="more" @click=${() => this.moreInfo(this.entityId!)}>
         ${L("open_in_ha")} <ha-icon icon="mdi:open-in-new"></ha-icon>
       </button>
     `;
@@ -463,9 +514,9 @@ export class LunaZoneDialog extends LitElement {
   private renderDevices(title: string, ids: string[]) {
     if (!ids.length) return nothing;
     const hass = this.hass!;
-    return html`<section class="group">
+    return html`<section>
       <h3>${title}</h3>
-      <div class="list">
+      <div class="rows">
         ${ids.map((id) => {
           const s = hass.states[id];
           const name = String(s?.attributes.friendly_name ?? id);
@@ -495,54 +546,73 @@ export class LunaZoneDialog extends LitElement {
   }
 
   static styles = css`
+    /* Same look and behaviour as Luna's appliance dialogs: dark sheet, centred on wide screens,
+       a bottom sheet on phones, the whole thing scrolls inside, tap outside or Escape closes. */
     :host {
+      --fg: var(--luna-fg, #f3ede6);
+      --fg2: var(--luna-fg2, rgba(243, 237, 230, 0.58));
+      --card: rgba(255, 255, 255, 0.04);
+      --line: rgba(255, 255, 255, 0.06);
+      --primary-text-color: var(--fg);
+      --secondary-text-color: var(--fg2);
+      --luna-soft: var(--card);
       position: fixed;
       inset: 0;
       z-index: 1000;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-family: var(--ha-font-family-body, Roboto, system-ui, sans-serif);
-      color: var(--primary-text-color);
-      --luna-soft: color-mix(in srgb, var(--primary-text-color) 6%, transparent);
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      font-family: var(--ha-font-family-body, -apple-system, system-ui, sans-serif);
+      color: var(--fg);
     }
     .backdrop {
       position: absolute;
       inset: 0;
-      background: rgba(0, 0, 0, 0.55);
-      animation: fade 150ms ease;
+      background: rgba(8, 6, 5, 0.6);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      animation: fade 160ms ease-out;
     }
     .dialog {
       position: relative;
       box-sizing: border-box;
-      width: min(720px, calc(100vw - 32px));
-      /* Fixed, so switching tabs doesn't make the dialog jump. */
-      height: min(860px, calc(100vh - 48px));
+      width: min(560px, 100%);
+      /* Fixed, so switching tabs doesn't make the sheet jump. */
+      height: min(820px, calc(100vh - 48px));
+      height: min(820px, calc(100dvh - 48px));
       outline: none;
       display: flex;
       flex-direction: column;
-      border-radius: 24px;
-      background: var(--ha-card-background, var(--card-background-color, #1c1c1c));
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.4);
+      border-radius: 30px;
+      background: var(--luna-dialog-bg, #1a1411);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.5);
       overflow: hidden;
-      animation: rise 180ms ease;
+      animation: fade 160ms ease-out;
     }
     @keyframes fade {
       from {
         opacity: 0;
       }
     }
-    @keyframes rise {
+    @keyframes up {
       from {
+        transform: translateY(40px);
         opacity: 0;
-        transform: translateY(12px);
       }
     }
-    @media (max-width: 600px) {
+    @media (max-width: 700px) {
+      :host {
+        padding: 0;
+        place-items: end stretch;
+      }
       .dialog {
-        width: 100vw;
-        height: 100dvh;
-        border-radius: 0;
+        width: 100%;
+        height: 92vh;
+        height: 92dvh;
+        border-radius: 28px 28px 0 0;
+        border-bottom: none;
+        animation: up 200ms ease-out;
       }
     }
     @media (prefers-reduced-motion: reduce) {
@@ -557,7 +627,7 @@ export class LunaZoneDialog extends LitElement {
       -webkit-tap-highlight-color: transparent;
     }
     button:focus-visible {
-      outline: 2px solid var(--primary-color);
+      outline: 2px solid rgba(255, 255, 255, 0.5);
       outline-offset: 2px;
     }
     ha-icon,
@@ -568,17 +638,21 @@ export class LunaZoneDialog extends LitElement {
     header {
       display: flex;
       align-items: center;
-      gap: 12px;
-      padding: 18px 16px 10px 20px;
+      gap: 14px;
+      padding: 22px 22px 0;
+    }
+    @media (max-width: 700px) {
+      header {
+        padding: 18px 16px 0;
+      }
     }
     .shape {
       flex: none;
-      width: 44px;
-      height: 44px;
+      width: 46px;
+      height: 46px;
       border-radius: 50%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
+      display: grid;
+      place-items: center;
       background: var(--zone-shape);
       color: var(--zone-color);
       --mdc-icon-size: 24px;
@@ -586,174 +660,297 @@ export class LunaZoneDialog extends LitElement {
     .titles {
       flex: 1;
       min-width: 0;
+      display: grid;
+      gap: 2px;
     }
     h2 {
       margin: 0;
-      font-size: 20px;
-      line-height: 26px;
-      font-weight: 600;
+      font: 400 24px/1.15 "Iowan Old Style", "New York", ui-serif, Georgia, serif;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .sub {
       font-size: 13px;
-      color: var(--secondary-text-color);
+      color: var(--fg2);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .close {
       all: unset;
-      width: 44px;
-      height: 44px;
+      flex: none;
+      width: 40px;
+      height: 40px;
       border-radius: 50%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
+      display: grid;
+      place-items: center;
       cursor: pointer;
-      color: var(--secondary-text-color);
-    }
-    .close:hover {
-      background: var(--luna-soft);
+      background: rgba(255, 255, 255, 0.07);
     }
     .close:focus-visible {
-      outline: 2px solid var(--primary-color);
+      outline: 2px solid rgba(255, 255, 255, 0.5);
     }
 
+    /* Segmented control, like the Luna tab bar. */
     .tabs {
       display: flex;
       gap: 4px;
-      padding: 0 20px;
-      border-bottom: 1px solid color-mix(in srgb, var(--primary-text-color) 10%, transparent);
+      margin: 16px 22px 0;
+      padding: 4px;
+      border-radius: 999px;
+      background: var(--card);
+      border: 1px solid var(--line);
+    }
+    @media (max-width: 700px) {
+      .tabs {
+        margin: 14px 16px 0;
+      }
     }
     .tabs button {
       all: unset;
-      padding: 12px 14px;
-      font-size: 14px;
+      flex: 1;
+      height: 34px;
+      border-radius: 999px;
+      text-align: center;
+      line-height: 34px;
+      font-size: 13.5px;
       font-weight: 600;
-      color: var(--secondary-text-color);
+      color: var(--fg2);
       cursor: pointer;
-      border-bottom: 2px solid transparent;
-      margin-bottom: -1px;
+      transition: background 0.15s, color 0.15s;
     }
     .tabs button.active {
-      color: var(--primary-text-color);
-      border-bottom-color: var(--zone-color);
+      color: var(--fg);
+      background: rgba(255, 255, 255, 0.1);
     }
     .tabs button:focus-visible {
-      outline: 2px solid var(--primary-color);
+      outline: 2px solid rgba(255, 255, 255, 0.5);
       outline-offset: -2px;
     }
 
     .content {
       flex: 1;
+      min-height: 0;
       overflow-y: auto;
-      padding: 18px 20px 20px;
+      overscroll-behavior: contain;
+      -webkit-overflow-scrolling: touch;
+      padding: 20px 22px 24px;
       display: flex;
       flex-direction: column;
-      gap: 18px;
-      overscroll-behavior: contain;
+      gap: 20px;
+    }
+    @media (max-width: 700px) {
+      .content {
+        padding: 18px 16px calc(24px + env(safe-area-inset-bottom));
+      }
     }
     .hidden {
       display: none !important;
     }
 
-    .stats {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-      gap: 8px;
-    }
-    .stat {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      padding: 12px 14px;
-      border-radius: 14px;
-      background: var(--luna-soft);
-    }
-    .stat .label {
-      font-size: 12px;
-      color: var(--secondary-text-color);
-    }
-    .stat .value {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      font-size: 20px;
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
-      --mdc-icon-size: 18px;
-    }
-    .stat .value ha-icon {
-      color: var(--zone-color);
-    }
-
-    .actions {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-    .action {
-      all: unset;
-      box-sizing: border-box;
-      flex: 1 1 140px;
-      height: 44px;
-      padding: 0 14px;
-      border-radius: 12px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 7px;
-      font-size: 13.5px;
-      font-weight: 600;
-      cursor: pointer;
-      background: var(--luna-soft);
-    }
-    .action ha-icon {
-      color: ${unsafe(LUNA.boost)};
-    }
-    .action.boosting {
-      background: color-mix(in srgb, ${unsafe(LUNA.boost)} 18%, transparent);
-    }
-    .action .muted {
-      margin-left: auto;
-      color: var(--secondary-text-color);
-      font-weight: 500;
-    }
-    .action:focus-visible {
-      outline: 2px solid var(--primary-color);
-    }
-
-    .group h3 {
+    h3 {
       display: flex;
       align-items: center;
       gap: 10px;
       margin: 0 0 8px;
-      font-size: 12px;
+      font-size: 11px;
       font-weight: 600;
-      letter-spacing: 0.06em;
+      letter-spacing: 0.12em;
       text-transform: uppercase;
-      color: var(--secondary-text-color);
+      color: var(--fg2);
     }
-    .list {
-      border-radius: 14px;
+
+    /* Hero: ring with the room temperature, target and status beside it. */
+    .hero {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      padding: 16px;
+      border-radius: 22px;
+      background: var(--card);
+      border: 1px solid var(--line);
+    }
+    .ring {
+      position: relative;
+      width: 108px;
+      height: 108px;
+      flex: none;
+    }
+    .ring svg {
+      width: 100%;
+      height: 100%;
+      transform: rotate(-90deg);
+    }
+    .ring .arc {
+      stroke: var(--zone-color);
+      transition: stroke-dasharray 0.4s;
+    }
+    .ring .mid {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-content: center;
+      text-align: center;
+      gap: 1px;
+    }
+    .ring .mid b {
+      font-size: 24px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .ring .mid span {
+      font-size: 11px;
+      color: var(--fg2);
+    }
+    .big {
+      display: grid;
+      gap: 4px;
+      min-width: 0;
+    }
+    .big b {
+      font-size: 22px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .big span {
+      font-size: 14px;
+      color: var(--fg2);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .kv {
+      all: unset;
+      box-sizing: border-box;
+      cursor: pointer;
+      display: grid;
+      gap: 3px;
+      padding: 11px 12px;
+      border-radius: 16px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      min-width: 0;
+    }
+    .kv[disabled] {
+      cursor: default;
+    }
+    .kv span {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--fg2);
+      --mdc-icon-size: 15px;
+    }
+    .kv b {
+      font-size: 15px;
+      font-weight: 600;
+      white-space: nowrap;
       overflow: hidden;
-      background: var(--luna-soft);
+      text-overflow: ellipsis;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .pre {
+      all: unset;
+      box-sizing: border-box;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 52px;
+      padding: 12px 14px;
+      border-radius: 18px;
+      background: var(--card);
+      border: 1.5px solid rgba(255, 255, 255, 0.08);
+      min-width: 0;
+    }
+    .pre ha-icon {
+      color: ${unsafe(LUNA.boost)};
+    }
+    .pre b {
+      font-size: 15px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .plan {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 14px;
+      border-radius: 18px;
+      background: color-mix(in srgb, ${unsafe(LUNA.boost)} 10%, transparent);
+      border: 1.5px solid color-mix(in srgb, ${unsafe(LUNA.boost)} 40%, transparent);
+    }
+    .plan > ha-icon {
+      --mdc-icon-size: 22px;
+      color: ${unsafe(LUNA.boost)};
+    }
+    .plan .t {
+      flex: 1;
+      display: grid;
+      gap: 3px;
+      min-width: 0;
+    }
+    .plan .t b {
+      font-size: 15px;
+      font-variant-numeric: tabular-nums;
+    }
+    .plan .t span {
+      font-size: 13px;
+      color: var(--fg2);
+    }
+    .chip {
+      all: unset;
+      flex: none;
+      cursor: pointer;
+      height: 34px;
+      padding: 0 12px;
+      border-radius: 17px;
+      font-size: 13px;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    .chip.danger {
+      background: #ff7a6b;
+      border-color: transparent;
+      color: #1a0f07;
+    }
+
+    .rows {
+      display: flex;
+      flex-direction: column;
+      border-radius: 18px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      overflow: hidden;
+    }
+    .rows.gap {
+      margin-top: 8px;
     }
     .row {
       all: unset;
       box-sizing: border-box;
       width: 100%;
-      min-height: 48px;
-      padding: 10px 14px;
+      min-height: 52px;
+      padding: 12px 14px;
       display: flex;
       align-items: center;
       gap: 12px;
       cursor: pointer;
     }
     .row + .row {
-      border-top: 1px solid color-mix(in srgb, var(--primary-text-color) 8%, transparent);
-    }
-    .row:hover {
-      background: color-mix(in srgb, var(--primary-text-color) 4%, transparent);
+      border-top: 1px solid var(--line);
     }
     .row:focus-visible {
-      outline: 2px solid var(--primary-color);
+      outline: 2px solid rgba(255, 255, 255, 0.5);
       outline-offset: -2px;
     }
     .row.static {
@@ -762,21 +959,26 @@ export class LunaZoneDialog extends LitElement {
     .row > ha-icon,
     .row > ha-state-icon {
       flex: none;
-      color: var(--secondary-text-color);
+      color: var(--fg2);
     }
     .row .name {
       flex: 1;
       min-width: 0;
-      font-size: 14px;
+      font-size: 14.5px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
     .row .state {
       font-size: 13.5px;
-      color: var(--secondary-text-color);
+      color: var(--fg2);
       text-align: right;
       font-variant-numeric: tabular-nums;
+    }
+    .row .go {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--zone-color);
     }
     .row .ignored {
       display: flex;
@@ -802,6 +1004,9 @@ export class LunaZoneDialog extends LitElement {
     .row .state .muted {
       opacity: 0.7;
     }
+    .row .chev {
+      --mdc-icon-size: 18px;
+    }
     .status {
       display: inline-flex;
       align-items: center;
@@ -822,27 +1027,20 @@ export class LunaZoneDialog extends LitElement {
       color: ${unsafe(LUNA.batteryLow)};
       background: color-mix(in srgb, ${unsafe(LUNA.batteryLow)} 16%, transparent);
     }
-    .row .chev {
-      --mdc-icon-size: 18px;
-    }
-    .link {
+    .more {
       all: unset;
-      align-self: flex-start;
+      align-self: center;
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 8px 0;
-      font-size: 14px;
-      font-weight: 600;
-      color: var(--primary-color);
+      padding: 6px 10px;
+      font-size: 13px;
+      color: var(--fg2);
       cursor: pointer;
-      --mdc-icon-size: 16px;
-    }
-    .link:focus-visible {
-      outline: 2px solid var(--primary-color);
+      --mdc-icon-size: 15px;
     }
     .error {
-      color: var(--error-color);
+      color: #ff7a6b;
     }
 
     .confirm {
@@ -851,43 +1049,29 @@ export class LunaZoneDialog extends LitElement {
       justify-content: space-between;
       gap: 12px;
       flex-wrap: wrap;
-      padding: 12px 20px;
-      border-top: 1px solid color-mix(in srgb, var(--primary-text-color) 10%, transparent);
-      background: color-mix(in srgb, var(--error-color, #db4437) 10%, var(--ha-card-background, var(--card-background-color)));
+      margin: 0 16px calc(16px + env(safe-area-inset-bottom));
+      padding: 12px 14px;
+      border-radius: 18px;
+      background: rgba(255, 122, 107, 0.1);
+      border: 1px solid rgba(255, 122, 107, 0.35);
       font-size: 14px;
     }
     .confirm div {
       display: flex;
       gap: 8px;
     }
-    .confirm button {
-      all: unset;
-      height: 40px;
-      padding: 0 14px;
-      border-radius: 10px;
-      font-size: 13.5px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .confirm .ghost {
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary-text-color) 20%, transparent);
-    }
-    .confirm .danger {
-      background: var(--error-color, #db4437);
-      color: #fff;
-    }
     .toast {
       position: absolute;
       left: 50%;
-      bottom: 20px;
+      bottom: calc(24px + env(safe-area-inset-bottom));
       transform: translateX(-50%);
       padding: 10px 16px;
-      border-radius: 10px;
-      background: var(--primary-text-color);
-      color: var(--card-background-color, #fff);
+      border-radius: 999px;
+      background: #f3ede6;
+      color: #1a1411;
       font-size: 14px;
       font-weight: 600;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
     }
   `;
 }

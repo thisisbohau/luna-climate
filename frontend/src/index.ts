@@ -12,7 +12,7 @@ import { LunaScheduleEditor } from "./schedule-editor";
 import { LunaZoneDialog, openZoneDialog } from "./zone-dialog";
 import type { HomeAssistant } from "./types";
 
-const VERSION = "0.6.3";
+const VERSION = "0.6.5";
 
 function define(name: string, ctor: CustomElementConstructor): void {
   if (!customElements.get(name)) customElements.define(name, ctor);

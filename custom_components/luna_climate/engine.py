@@ -1082,7 +1082,8 @@ class LunaEngine:
         """Boost a zone for a number of minutes.
 
         Without an explicit temperature the boost adds the zone's offset to
-        its underlying target, ignoring any boost already running, so
+        its underlying target, or to the room temperature when the room is
+        already warmer, ignoring any boost already running, so
         repeated taps restart the timer rather than ratcheting the
         temperature up. A zone that is off, or already at max, boosts to
         max.
@@ -1103,8 +1104,14 @@ class LunaEngine:
             if base.is_off or base.is_max or base.target is None:
                 target = VALUE_MAX
             else:
+                # Above whichever is higher, the target or the room: a
+                # room already at (or above) its target would otherwise get
+                # a boost the thermostat never acts on.
                 offset = float(self.store.setting(zone_id, SET_BOOST_OFFSET))
-                target = min(base.target + offset, ZONE_MAX_TEMP)
+                floor = base.target
+                if (measured := self.measured_temperature(zone)) is not None:
+                    floor = max(floor, measured)
+                target = min(round((floor + offset) * 2) / 2, ZONE_MAX_TEMP)
         else:
             target = normalise_target(temperature)
 

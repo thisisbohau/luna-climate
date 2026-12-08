@@ -183,7 +183,7 @@ target:
   entity_id: climate.luna_bad
 data:
   duration: 30        # minutes
-  # temperature: 24   # optional; otherwise current target + boost offset
+  # temperature: 24   # optional; otherwise target (or room, if warmer) + boost offset
 ```
 
 What a boost does:
@@ -191,6 +191,9 @@ What a boost does:
 - **Target:** the schedule's (or the manual) target plus
   `number.luna_<zone>_boost_offset` (default +2 °C). It starts from the
   schedule even while nobody is home, so boosting from away warms the room.
+  When the room is already warmer than that target, the offset is added to
+  the room temperature instead, so the thermostat really opens (a room at
+  24.4 °C with a 22.5 °C schedule boosts to 26.5, which Tado caps at 25).
 - **From off or max:** the zone boosts to max, which is each device's
   highest setpoint. For Tado that is 25 °C.
 - **Thermostats** receive the boosted target through `climate.set_temperature`
