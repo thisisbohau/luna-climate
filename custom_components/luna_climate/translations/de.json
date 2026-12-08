@@ -112,6 +112,15 @@
           "auto": "Zeitplan",
           "manual": "Manuell"
         }
+      },
+      "zone_pause": {
+        "name": "Heizpause",
+        "state": {
+          "off": "Aus",
+          "30": "30 Minuten",
+          "60": "60 Minuten",
+          "next_block": "Bis zum nächsten Block"
+        }
       }
     },
     "number": {
@@ -129,6 +138,15 @@
       },
       "precomfort_timeout": {
         "name": "Precomfort-Zeitlimit"
+      },
+      "reach_timeout": {
+        "name": "Zeit bis Ziel erreicht"
+      },
+      "overshoot_threshold": {
+        "name": "Überschwing-Schwelle"
+      },
+      "window_drop": {
+        "name": "Fenster-Erkennung: Temperaturabfall"
       }
     },
     "sensor": {
@@ -147,6 +165,16 @@
       },
       "heating_today": {
         "name": "Heizdauer heute"
+      },
+      "health": {
+        "name": "Zustand",
+        "state": {
+          "ok": "OK",
+          "not_reaching": "Ziel nicht erreicht",
+          "overshoot": "Überschwingt",
+          "unresponsive": "Reagiert nicht",
+          "unknown": "Unbekannt"
+        }
       }
     },
     "binary_sensor": {
@@ -155,6 +183,9 @@
       },
       "zone_battery": {
         "name": "Batterie"
+      },
+      "zone_window": {
+        "name": "Fenster offen (erkannt)"
       }
     },
     "button": {
@@ -231,6 +262,20 @@
     "resume_schedule": {
       "name": "Zeitplan fortsetzen",
       "description": "Übergibt eine Zone wieder an ihren Zeitplan."
+    },
+    "pause": {
+      "name": "Heizpause",
+      "description": "Schaltet die Heizung einer Zone ab, weil es zu warm ist – für eine Dauer oder ohne Dauer bis zum nächsten Zeitplanblock. Danach gilt wieder, was in diesem Moment gilt. Ein laufender Boost endet.",
+      "fields": {
+        "duration": {
+          "name": "Dauer",
+          "description": "Dauer der Pause in Minuten. Leer lassen für „bis zum nächsten Block“."
+        }
+      }
+    },
+    "cancel_pause": {
+      "name": "Heizpause beenden",
+      "description": "Beendet eine laufende Heizpause vorzeitig."
     }
   },
   "selector": {

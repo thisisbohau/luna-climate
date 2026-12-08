@@ -9,3 +9,7 @@ target-version = "py313"
 
 [tool.ruff.lint]
 select = ["F", "E9", "I", "UP", "B", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+# The house fixture is imported from test_integration and requested by name.
+"tests/test_features.py" = ["F811"]

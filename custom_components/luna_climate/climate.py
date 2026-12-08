@@ -28,6 +28,7 @@ from .const import (
 from .engine import (
     SOURCE_AWAY,
     SOURCE_BOOST,
+    SOURCE_PAUSE,
     LunaEngine,
     ZoneConfig,
 )
@@ -103,6 +104,9 @@ class LunaZoneClimate(LunaZoneEntity, ClimateEntity):
         resolved = self.engine.resolve(self.zone)
         boost_until = self.engine.boost_ends_at(self.zone.zone_id)
         boost_started = self.engine.boost_started_at(self.zone.zone_id)
+        pause_until = self.engine.pause_ends_at(self.zone.zone_id)
+        window = self.engine.window_state(self.zone.zone_id)
+        effective = self.engine.effective(self.zone, resolved)
         attrs: dict[str, Any] = {
             "luna_zone_id": self.zone.zone_id,
             "luna_zone_name": self.zone.name,
@@ -130,6 +134,12 @@ class LunaZoneClimate(LunaZoneEntity, ClimateEntity):
                 if entity_id in self.zone.thermostats
             },
             "luna_heating_average": self.engine.history.average_hours(self.zone.zone_id),
+            "luna_pause_active": resolved.source == SOURCE_PAUSE,
+            "luna_pause_ends_at": pause_until.isoformat() if pause_until else None,
+            "luna_pause_kind": self.engine.pause_kind(self.zone.zone_id),
+            "luna_health": self.engine.health(self.zone.zone_id)["state"],
+            "luna_window": window["phase"] if window else None,
+            "luna_effective_target": effective.target,
         }
         if resolved.block is not None:
             attrs["luna_block_start"] = resolved.block.start.isoformat()

@@ -29,6 +29,28 @@ cancel_boost:
       integration: luna_climate
       domain: climate
 
+pause:
+  target:
+    entity:
+      integration: luna_climate
+      domain: climate
+  fields:
+    duration:
+      required: false
+      example: 30
+      selector:
+        number:
+          min: 1
+          max: 720
+          unit_of_measurement: min
+          mode: box
+
+cancel_pause:
+  target:
+    entity:
+      integration: luna_climate
+      domain: climate
+
 cool_for:
   target:
     entity:

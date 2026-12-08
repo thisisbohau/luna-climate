@@ -101,10 +101,11 @@ valve that tops out at 25 °C is not asked for 27 °C.
 
 Highest priority first:
 
-1. **Boost** — a temporary target with an expiry. Setting a target ends it; a second boost restarts the timer instead of stacking
-2. **Manual mode** — the zone's own setpoint, schedule ignored
-3. **Away** — nobody is home and the zone follows away mode. Away only ever lowers the target: an `off` block stays off
-4. **Schedule** — the block in force right now
+1. **Pause** — heating off for a while because it is too warm; see [Heating pause](#heating-pause)
+2. **Boost** — a temporary target with an expiry. Setting a target ends it; a second boost restarts the timer instead of stacking
+3. **Manual mode** — the zone's own setpoint, schedule ignored
+4. **Away** — nobody is home and the zone follows away mode. Away only ever lowers the target: an `off` block stays off
+5. **Schedule** — the block in force right now
 
 The active source is visible on the climate entity as `luna_source`.
 
@@ -215,6 +216,74 @@ the current schedule block, not the one that was running when the boost
 started. Boosts and precomfort are held in memory: restarting Home
 Assistant ends them, and each zone returns to its schedule.
 
+### Heating pause
+
+When a room is simply too warm, pause its heating instead of editing the
+schedule:
+
+```yaml
+action: luna_climate.pause
+target:
+  entity_id: climate.luna_kuche
+data:
+  duration: 30        # minutes; leave out to pause until the next block
+```
+
+Or pick `30`, `60` or `next_block` on `select.luna_<zone>_heating_pause`
+(`off` ends a pause). While paused the zone is off (`luna_source: pause`,
+`luna_pause_ends_at` on the climate entity). When the pause ends the zone
+returns to whatever applies at that moment. A pause ends a running boost
+and the other way round; setting a target, turning the zone on or
+`luna_climate.cancel_pause` end it early. Unlike a boost, a pause survives
+a restart. Pausing until the next block needs a schedule with an upcoming
+block; otherwise give a duration.
+
+### Open windows
+
+Opening a window in winter drops the room temperature by a degree or more
+within minutes. A thermostat reacts at once: the gap between target and
+reading is large, so the valve opens fully, heats the open window, and is
+still running flat out after the window is closed, although the room would
+recover most of the drop by itself from the warm walls.
+
+Luna watches each zone's temperature for that signature, a fall of at least
+`number.luna_<zone>_window_detection_temperature_drop` (default 1.0 °C,
+`0` turns it off) within ten minutes, and then:
+
+1. **Holds heating off** while the temperature keeps falling
+   (`binary_sensor.luna_<zone>_window_open_detected` is on). Once it has not
+   set a new low for five minutes (the window is closed or the room has
+   settled), or after 45 minutes at the latest, it moves on to
+2. **Recovers gently.** The setpoint sent to the devices is capped at the
+   measured temperature + 0.5 °C, and the margin grows by 0.5 °C every ten
+   minutes until it meets the real target. The valve sees only a small gap
+   and opens partly instead of fully, and the room's own rebound does most
+   of the work.
+
+A second sharp drop during recovery starts over with the hold. The zone's
+own target stays what the schedule says; `luna_window` (`hold` / `ramp`) and
+`luna_effective_target` on the climate entity show what is actually sent.
+Detection works from temperature alone, so it needs no window contacts.
+
+### Zone health
+
+`sensor.luna_<zone>_health` says whether the zone does what it is told:
+
+| State | Meaning |
+|---|---|
+| `ok` | Fine, or monitoring is suspended (see `luna_monitoring`) |
+| `not_reaching` | Still more than 0.3 °C below the target after `number.luna_<zone>_time_to_reach_target` (default 60 min), counted from the target change or from when the room fell below it |
+| `overshoot` | More than `number.luna_<zone>_overshoot_threshold` (default 1.0 °C) above the target for ten minutes, after the room had reached the target or while something still heats. A room still cooling down after its target was lowered is not an overshoot |
+| `unresponsive` | A thermostat ignores the setpoint it is sent (see `luna_unresponsive`) |
+| `unknown` | No temperature reading |
+
+Monitoring is suspended while the zone is off, paused, recovering from an
+open window or running `max` (`luna_suspended_reason`); it starts afresh
+afterwards. The attributes carry the target, the measured temperature, the
+deviation and since when the problem has existed. Luna itself only reports:
+notifications are left to automations, for example on a state change to
+anything but `ok`. The climate entity mirrors the state as `luna_health`.
+
 ## Linked devices
 
 A linked device has no feedback of its own, so Luna runs a bang-bang
@@ -250,6 +319,12 @@ early and leave the room cold.
 | `sensor.luna_<zone>_boost_ends_at` | Timestamp, empty when idle |
 | `binary_sensor.luna_<zone>_battery` | On when any battery behind the zone is low; see below |
 | `sensor.luna_<zone>_heating_today` | Hours the zone heated today; `luna_average_hours` is the mean of the last seven days |
+| `select.luna_<zone>_heating_pause` | Pause heating for 30 or 60 minutes or until the next block; `off` ends the pause |
+| `sensor.luna_<zone>_health` | `ok`, `not_reaching`, `overshoot`, `unresponsive` or `unknown`; see [Zone health](#zone-health) |
+| `binary_sensor.luna_<zone>_window_open_detected` | On while heating is held off after a sharp temperature drop |
+| `number.luna_<zone>_time_to_reach_target` | How long the zone may take to reach a new target before it counts as `not_reaching` |
+| `number.luna_<zone>_overshoot_threshold` | How far above the target counts as an overshoot |
+| `number.luna_<zone>_window_detection_temperature_drop` | Fall within ten minutes that counts as an open window; `0` turns detection off |
 | `button.luna_<zone>_schedule_details` | On the zone's device page: opens the detail view and schedule editor in your browser |
 
 For the whole house:
@@ -474,6 +549,8 @@ npm run build      # typecheck, then bundle into custom_components/luna_climate/
 |---|---|
 | `luna_climate.boost` | Raise a zone's target for a set time |
 | `luna_climate.cancel_boost` | End a boost early |
+| `luna_climate.pause` | Turn a zone's heating off for a duration, or until the next block |
+| `luna_climate.cancel_pause` | End a heating pause early |
 | `luna_climate.start_precomfort` | Suppress away mode everywhere |
 | `luna_climate.clear_precomfort` | End the precomfort period now |
 | `luna_climate.set_target` | Hold a zone at `off`, `max` or a temperature; ends any boost |

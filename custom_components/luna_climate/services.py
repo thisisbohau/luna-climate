@@ -31,9 +31,11 @@ from .const import (
     DOMAIN,
     SERVICE_BOOST,
     SERVICE_CANCEL_BOOST,
+    SERVICE_CANCEL_PAUSE,
     SERVICE_CLEAR_PRECOMFORT,
     SERVICE_COOL_FOR,
     SERVICE_GET_SCHEDULE,
+    SERVICE_PAUSE,
     SERVICE_RESUME_SCHEDULE,
     SERVICE_SET_SCHEDULE,
     SERVICE_SET_TARGET,
@@ -66,6 +68,14 @@ COOL_FOR_SCHEMA = vol.Schema(
         vol.Optional(ATTR_DURATION, default=30): vol.All(
             vol.Coerce(float), vol.Range(min=1, max=480)
         ),
+    }
+)
+
+#: Without a duration the pause lasts until the next schedule block.
+PAUSE_SCHEMA = vol.Schema(
+    {
+        **TARGET_SCHEMA,
+        vol.Optional(ATTR_DURATION): vol.All(vol.Coerce(float), vol.Range(min=1, max=720)),
     }
 )
 
@@ -140,6 +150,17 @@ def async_register_services(hass: HomeAssistant) -> None:
         for engine, zone_id in _resolve_zones(hass, call.data[ATTR_ENTITY_ID]):
             await engine.async_cancel_boost(zone_id)
 
+    async def _pause(call: ServiceCall) -> None:
+        for engine, zone_id in _resolve_zones(hass, call.data[ATTR_ENTITY_ID]):
+            try:
+                await engine.async_pause(zone_id, call.data.get(ATTR_DURATION))
+            except ValueError as err:
+                raise ServiceValidationError(str(err)) from err
+
+    async def _cancel_pause(call: ServiceCall) -> None:
+        for engine, zone_id in _resolve_zones(hass, call.data[ATTR_ENTITY_ID]):
+            await engine.async_cancel_pause(zone_id)
+
     async def _cool_for(call: ServiceCall) -> None:
         # Placeholder for the AC half: the timer and the zone plumbing are
         # here, the compressor logic is deliberately left to automations.
@@ -192,6 +213,10 @@ def async_register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(DOMAIN, SERVICE_BOOST, _boost, BOOST_SCHEMA)
     hass.services.async_register(
         DOMAIN, SERVICE_CANCEL_BOOST, _cancel_boost, TARGET_ONLY_SCHEMA
+    )
+    hass.services.async_register(DOMAIN, SERVICE_PAUSE, _pause, PAUSE_SCHEMA)
+    hass.services.async_register(
+        DOMAIN, SERVICE_CANCEL_PAUSE, _cancel_pause, TARGET_ONLY_SCHEMA
     )
     hass.services.async_register(
         DOMAIN, SERVICE_COOL_FOR, _cool_for, COOL_FOR_SCHEMA

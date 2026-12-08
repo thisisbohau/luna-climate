@@ -42,6 +42,14 @@ CONF_PRECOMFORT_PERSONS: Final = "precomfort_persons"
 SET_HYSTERESIS: Final = "hysteresis"
 SET_MIN_CYCLE: Final = "min_cycle_minutes"
 SET_BOOST_OFFSET: Final = "boost_offset"
+#: Minutes a zone may stay below its target before it counts as not
+#: reaching it.
+SET_REACH_TIMEOUT: Final = "reach_timeout_minutes"
+#: Degrees above the target that count as an overshoot.
+SET_OVERSHOOT: Final = "overshoot_threshold"
+#: Fall in °C within ``WINDOW_DROP_WINDOW`` that counts as an open window;
+#: 0 turns the detection off for the zone.
+SET_WINDOW_DROP: Final = "window_drop"
 
 GLOBAL_AWAY_TEMP: Final = "away_temp"
 GLOBAL_PRECOMFORT_TIMEOUT: Final = "precomfort_timeout"
@@ -51,6 +59,33 @@ DEFAULT_HYSTERESIS: Final = 0.3
 DEFAULT_MIN_CYCLE: Final = 10
 DEFAULT_BOOST_OFFSET: Final = 2.0
 DEFAULT_PRECOMFORT_TIMEOUT: Final = 120
+DEFAULT_REACH_TIMEOUT: Final = 60
+DEFAULT_OVERSHOOT: Final = 1.0
+DEFAULT_WINDOW_DROP: Final = 1.0
+
+# --- health ---------------------------------------------------------------
+
+HEALTH_OK: Final = "ok"
+HEALTH_NOT_REACHING: Final = "not_reaching"
+HEALTH_OVERSHOOT: Final = "overshoot"
+HEALTH_UNRESPONSIVE: Final = "unresponsive"
+HEALTH_UNKNOWN: Final = "unknown"
+#: Most serious first; the zone reports the first that applies.
+HEALTH_STATES: Final = [
+    HEALTH_OK,
+    HEALTH_NOT_REACHING,
+    HEALTH_OVERSHOOT,
+    HEALTH_UNRESPONSIVE,
+    HEALTH_UNKNOWN,
+]
+
+# --- heating pause --------------------------------------------------------
+
+PAUSE_OFF: Final = "off"
+PAUSE_30: Final = "30"
+PAUSE_60: Final = "60"
+PAUSE_NEXT_BLOCK: Final = "next_block"
+PAUSE_OPTIONS: Final = [PAUSE_OFF, PAUSE_30, PAUSE_60, PAUSE_NEXT_BLOCK]
 
 # --- schedule block values ------------------------------------------------
 
@@ -87,6 +122,8 @@ SERVICE_GET_SCHEDULE: Final = "get_schedule"
 SERVICE_CLEAR_PRECOMFORT: Final = "clear_precomfort"
 SERVICE_SET_TARGET: Final = "set_target"
 SERVICE_RESUME_SCHEDULE: Final = "resume_schedule"
+SERVICE_PAUSE: Final = "pause"
+SERVICE_CANCEL_PAUSE: Final = "cancel_pause"
 
 ATTR_ZONE_ID: Final = "zone_id"
 ATTR_DURATION: Final = "duration"
