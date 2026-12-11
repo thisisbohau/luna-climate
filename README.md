@@ -416,6 +416,9 @@ A full-width card for the whole house:
   day, a "Heating" marker while it heats, and today's schedule strip. The
   arrow opens the zone's detail view.
 
+`show_zones: false` replaces the zone rows with a compact legend, for
+dashboards that already show the zones as cards.
+
 ### Detail view and schedule editor
 
 Tapping a zone card opens its detail view; tapping the schedule strip opens
@@ -487,6 +490,28 @@ The temperature tile also shows where the zone is heading (`19.8° → 21.5°`);
 at half width that target and the mode icon drop out to keep the tiles
 readable. The humidity tile only appears when the zone has a humidity
 reading. Tapping the header opens the zone's details.
+
+The header flags what needs a look (health, open window, low battery).
+Two round buttons boost the zone or pause its heating for 30 minutes, and
+end either again; `show_actions: false` hides them.
+
+### `custom:luna-status-card`
+
+Whether the heating does what it should, in one card:
+
+```yaml
+type: custom:luna-status-card
+title: Heizung        # optional
+entities: [...]       # optional: which zones, default all
+```
+
+A headline (all good, or how many problems), then only what has
+something to say: **needs attention** lists zones whose health is not
+`ok`, zones that are unavailable and low batteries; **active now** lists
+open windows being waited out, heating pauses, boosts and manual mode,
+each with the action that ends it. Three figures close the card: zones
+heating, average temperature, average humidity. Tapping a row opens the
+zone's details.
 
 ### `custom:luna-boost-badge`
 

@@ -93,6 +93,7 @@ const CHIP: Record<ZoneSource, { icon: string; label: StringKey }> = {
   manual: { icon: "mdi:hand-back-right-outline", label: "manual" },
   away: { icon: "mdi:home-export-outline", label: "away" },
   boost: { icon: "mdi:fire", label: "boost" },
+  pause: { icon: "mdi:pause-circle-outline", label: "paused" },
   none: { icon: "mdi:calendar-remove-outline", label: "no_schedule" },
 };
 

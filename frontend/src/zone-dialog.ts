@@ -56,6 +56,7 @@ const SOURCE_LABEL: Record<ZoneSource, StringKey> = {
   manual: "manual",
   away: "away",
   boost: "boost",
+  pause: "paused",
   none: "no_schedule",
 };
 

@@ -5,6 +5,10 @@
  * for overview dashboards where the full card would be too tall; the
  * header opens the zone's details for anything more.
  *
+ * Pills in the header flag what needs a look (health, open window, low
+ * battery); two round buttons boost the zone or pause its heating for 30
+ * minutes, and end either again.
+ *
  *   type: custom:luna-zone-compact-card
  *   entity: climate.luna_wohnzimmer
  *   show_humidity: true     # optional
@@ -14,6 +18,7 @@ import { LitElement, css, html, nothing, unsafeCSS, type PropertyValues } from "
 import { property, state } from "lit/decorators.js";
 import { openZoneDialog } from "./zone-dialog";
 import { LUNA, tint } from "./colors";
+import type { ZoneHealth } from "./zone";
 import { localize, type StringKey } from "./i18n";
 import { ScheduleController, renderScheduleStrip, scheduleStripStyles } from "./schedule-strip";
 import type { HomeAssistant, LovelaceCardConfig } from "./types";
@@ -22,6 +27,7 @@ import {
   formatTemp,
   isBoosting,
   isLunaZone,
+  isPaused,
   readBattery,
   readZone,
   zoneColor,
@@ -35,13 +41,23 @@ export interface ZoneCompactCardConfig extends LovelaceCardConfig {
   name?: string;
   icon?: string;
   show_humidity?: boolean;
+  /** Boost and pause buttons in the header (default true). */
+  show_actions?: boolean;
 }
+
+const HEALTH_PILL: Record<Exclude<ZoneHealth, "ok">, { icon: string; label: StringKey }> = {
+  not_reaching: { icon: "mdi:thermometer-chevron-down", label: "hs_not_reaching" },
+  overshoot: { icon: "mdi:thermometer-chevron-up", label: "hs_overshoot" },
+  unresponsive: { icon: "mdi:radiator-disabled", label: "hs_unresponsive" },
+  unknown: { icon: "mdi:thermometer-off", label: "hs_unknown" },
+};
 
 const MODE: Record<ZoneSource, { icon: string; label: StringKey }> = {
   schedule: { icon: "mdi:calendar-clock", label: "schedule" },
   manual: { icon: "mdi:hand-back-right-outline", label: "manual" },
   away: { icon: "mdi:home-export-outline", label: "away" },
   boost: { icon: "mdi:fire", label: "boost" },
+  pause: { icon: "mdi:pause-circle-outline", label: "paused" },
   none: { icon: "mdi:calendar-remove-outline", label: "no_schedule" },
 };
 
@@ -60,7 +76,7 @@ export class LunaZoneCompactCard extends LitElement {
 
   setConfig(config: ZoneCompactCardConfig): void {
     if (!config?.entity) throw new Error("Set the entity of a Luna Climate zone");
-    this.config = { show_humidity: true, ...config };
+    this.config = { show_humidity: true, show_actions: true, ...config };
   }
 
   static getStubConfig(hass: HomeAssistant): ZoneCompactCardConfig {
@@ -86,9 +102,16 @@ export class LunaZoneCompactCard extends LitElement {
           ],
         },
         { name: "show_humidity", selector: { boolean: {} } },
+        { name: "show_actions", selector: { boolean: {} } },
       ],
       computeLabel: (s: { name: string }) =>
-        ({ entity: "Luna zone", name: "Name", icon: "Icon", show_humidity: "Show humidity" })[s.name] ?? s.name,
+        ({
+          entity: "Luna zone",
+          name: "Name",
+          icon: "Icon",
+          show_humidity: "Show humidity",
+          show_actions: "Boost and pause buttons",
+        })[s.name] ?? s.name,
     };
   }
 
@@ -118,7 +141,7 @@ export class LunaZoneCompactCard extends LitElement {
     if (!zone) return;
     // Boost minutes need a refresh; otherwise twice a minute moves the
     // "now" marker along the strip.
-    const every = isBoosting(zone) ? 10000 : 30000;
+    const every = isBoosting(zone) || isPaused(zone) ? 10000 : 30000;
     if (every !== this.tickEvery) {
       window.clearInterval(this.tickTimer);
       this.tickEvery = every;
@@ -154,9 +177,19 @@ export class LunaZoneCompactCard extends LitElement {
       : MODE[zone.source] ?? MODE.none;
 
     let modeValue = L(mode.label);
-    if (boosting) {
+    // Narrow cards drop the word and keep the icon and the time.
+    let modeShort: string | undefined;
+    const paused = isPaused(zone);
+    if (paused && zone.pauseEndsAt) {
+      const left = Math.max(1, Math.ceil((zone.pauseEndsAt - Date.now()) / 60000));
+      modeShort = left <= 90
+        ? `${left} ${L("min")}`
+        : new Date(zone.pauseEndsAt).toLocaleTimeString(hass.locale?.language ?? "en", { hour: "2-digit", minute: "2-digit", timeZone: hass.config.time_zone });
+      modeValue = `${L("paused")} · ${modeShort}`;
+    } else if (boosting) {
       const left = Math.max(0, zone.boostEndsAt! - Date.now());
-      modeValue = `${L("boost")} · ${Math.ceil(left / 60000)} ${L("min")}`;
+      modeShort = `${Math.ceil(left / 60000)} ${L("min")}`;
+      modeValue = `${L("boost")} · ${modeShort}`;
     } else if (zone.value === "off" && zone.source !== "manual") {
       modeValue = `${L(mode.label)} · ${L("off")}`;
     }
@@ -167,12 +200,26 @@ export class LunaZoneCompactCard extends LitElement {
     const battery = readBattery(hass, zone.entityId);
 
     const style = `--zone-color: ${color}; --zone-shape: ${tint(color, 16)};`;
+    const health = zone.available && zone.health !== "ok" ? HEALTH_PILL[zone.health] : undefined;
+    const showActions = this.config.show_actions !== false && zone.available;
+    const call = (service: string, data: Record<string, unknown> = {}) =>
+      void hass.callService("luna_climate", service, { entity_id: zone.entityId, ...data });
 
     return html`
       <ha-card style=${style} class=${zone.available ? "" : "unavailable"}>
+        <div class="top">
         <button class="header" type="button" @click=${this.moreInfo} aria-label=${zone.name}>
           <span class="shape"><ha-icon .icon=${zoneIcon(zone, this.config.icon)}></ha-icon></span>
           <span class="name">${this.config.name ?? zone.name}</span>
+          ${health
+            ? html`<span class="pill problem"><ha-icon .icon=${health.icon}></ha-icon>${L(health.label)}</span>`
+            : nothing}
+          ${zone.window
+            ? html`<span class="pill window">
+                <ha-icon .icon=${zone.window === "hold" ? "mdi:window-open-variant" : "mdi:trending-up"}></ha-icon>
+                ${L(zone.window === "hold" ? "pill_window" : "pill_ramp")}
+              </span>`
+            : nothing}
           ${battery
             ? battery.low
               ? html`<span class="battery low" title=${`${L("battery")}: ${L("battery_low")}`}>
@@ -184,13 +231,39 @@ export class LunaZoneCompactCard extends LitElement {
                 </span>`
             : nothing}
         </button>
+        ${showActions
+          ? html`<div class="actions">
+              <button
+                type="button"
+                class="act boost ${boosting ? "on" : ""}"
+                aria-pressed=${boosting ? "true" : "false"}
+                aria-label=${boosting ? L("cancel_boost_aria", { zone: zone.name }) : L("boost_30_aria", { zone: zone.name })}
+                title=${boosting ? L("cancel_boost_aria", { zone: zone.name }) : L("boost_30_aria", { zone: zone.name })}
+                @click=${() => (boosting ? call("cancel_boost") : call("boost", { duration: 30 }))}
+              >
+                <ha-icon icon="mdi:fire"></ha-icon>
+              </button>
+              <button
+                type="button"
+                class="act pause ${paused ? "on" : ""}"
+                aria-pressed=${paused ? "true" : "false"}
+                aria-label=${paused ? L("end_pause_aria", { zone: zone.name }) : L("pause_aria", { zone: zone.name })}
+                title=${paused ? L("end_pause_aria", { zone: zone.name }) : L("pause_aria", { zone: zone.name })}
+                @click=${() => (paused ? call("cancel_pause") : call("pause", { duration: 30 }))}
+              >
+                <ha-icon icon="mdi:pause"></ha-icon>
+              </button>
+            </div>`
+          : nothing}
+        </div>
 
         <div class="stats ${showHumidity ? "three" : "two"}">
           <div class="stat mode">
             <span class="label">${L("mode")}</span>
             <span class="value">
               <ha-icon .icon=${mode.icon}></ha-icon>
-              <span class="text">${zone.available ? modeValue : L("unavailable")}</span>
+              <span class="text ${modeShort ? "long" : ""}">${zone.available ? modeValue : L("unavailable")}</span>
+              ${modeShort && zone.available ? html`<span class="text short">${modeShort}</span>` : nothing}
             </span>
           </div>
           <div class="stat">
@@ -249,8 +322,15 @@ export class LunaZoneCompactCard extends LitElement {
       ha-card.unavailable .schedule {
         opacity: 0.5;
       }
+      .top {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
       .header {
         all: unset;
+        flex: 1;
         display: flex;
         align-items: center;
         gap: 10px;
@@ -283,6 +363,65 @@ export class LunaZoneCompactCard extends LitElement {
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
+      }
+      .pill {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        height: 24px;
+        padding: 0 9px 0 7px;
+        border-radius: 12px;
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+        --mdc-icon-size: 15px;
+      }
+      .pill.problem {
+        color: ${unsafeCSS(LUNA.warning)};
+        background: color-mix(in srgb, ${unsafeCSS(LUNA.warning)} 16%, transparent);
+      }
+      .pill.window {
+        color: ${unsafeCSS(LUNA.window)};
+        background: color-mix(in srgb, ${unsafeCSS(LUNA.window)} 16%, transparent);
+      }
+      .actions {
+        flex: none;
+        display: flex;
+        gap: 6px;
+      }
+      .act {
+        width: 32px;
+        height: 32px;
+        border: none;
+        border-radius: 50%;
+        padding: 0;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--secondary-text-color);
+        background: color-mix(in srgb, var(--primary-text-color) 7%, transparent);
+        -webkit-tap-highlight-color: transparent;
+        --mdc-icon-size: 17px;
+        transition: background 0.15s, color 0.15s;
+      }
+      .act:focus-visible {
+        outline: 2px solid var(--primary-color);
+        outline-offset: 2px;
+      }
+      .act.boost.on {
+        color: ${unsafeCSS(LUNA.boost)};
+        background: color-mix(in srgb, ${unsafeCSS(LUNA.boost)} 20%, transparent);
+      }
+      .act.pause.on {
+        color: ${unsafeCSS(LUNA.pause)};
+        background: color-mix(in srgb, ${unsafeCSS(LUNA.pause)} 20%, transparent);
+      }
+      @media (hover: hover) {
+        .act:hover {
+          color: var(--primary-text-color);
+        }
       }
       .battery {
         flex: none;
@@ -346,6 +485,9 @@ export class LunaZoneCompactCard extends LitElement {
         color: var(--primary-text-color);
         --mdc-icon-size: 16px;
       }
+      .value .text.short {
+        display: none;
+      }
       .value .text {
         white-space: nowrap;
         overflow: hidden;
@@ -382,6 +524,25 @@ export class LunaZoneCompactCard extends LitElement {
         }
         .mode ha-icon {
           display: none;
+        }
+        /* Pause and boost: icon and time instead of the word. */
+        .mode:has(.short) ha-icon {
+          display: inline-flex;
+        }
+        .value .text.long {
+          display: none;
+        }
+        .value .text.short {
+          display: inline;
+        }
+        /* Pills shrink to their icon. */
+        .battery.low,
+        .pill {
+          font-size: 0;
+          gap: 0;
+          padding: 0;
+          width: 24px;
+          justify-content: center;
         }
       }
     `,

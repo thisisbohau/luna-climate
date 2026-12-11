@@ -17,6 +17,8 @@
  *   title: Climate          # optional
  *   hours: 24               # optional: 12, 24 or 48
  *   entities: [...]         # optional: which zones, default all
+ *   show_zones: false       # optional: a compact legend instead of the
+ *                           # zone rows, when zone cards sit next to it
  */
 
 import { LitElement, css, html, nothing, svg, unsafeCSS, type PropertyValues } from "lit";
@@ -32,6 +34,7 @@ export interface OverviewCardConfig extends LovelaceCardConfig {
   title?: string;
   hours?: number;
   entities?: string[];
+  show_zones?: boolean;
 }
 
 /** `[unix seconds, temperature, target, heating]` */
@@ -114,9 +117,11 @@ export class LunaOverviewCard extends LitElement {
           name: "entities",
           selector: { entity: { multiple: true, filter: { integration: "luna_climate", domain: "climate" } } },
         },
+        { name: "show_zones", selector: { boolean: {} } },
       ],
       computeLabel: (s: { name: string }) =>
-        ({ title: "Title", hours: "Time range", entities: "Zones (empty: all)" })[s.name] ?? s.name,
+        ({ title: "Title", hours: "Time range", entities: "Zones (empty: all)", show_zones: "Zone rows (off: legend only)" })[s.name] ??
+        s.name,
     };
   }
 
@@ -275,7 +280,9 @@ export class LunaOverviewCard extends LitElement {
 
         <div class="chart">${this.renderChart(rows)}</div>
 
-        <div class="zones" role="list">${rows.map((row) => this.renderRow(row))}</div>
+        ${this.config.show_zones === false
+          ? html`<div class="legend" role="list">${rows.map((row) => this.renderLegend(row))}</div>`
+          : html`<div class="zones" role="list">${rows.map((row) => this.renderRow(row))}</div>`}
       </ha-card>
     `;
   }
@@ -492,6 +499,25 @@ export class LunaOverviewCard extends LitElement {
     this.hover = Math.max(Math.ceil(t0 / step) * step, Math.min(t1, start + (this.hover === undefined ? 0 : delta)));
   }
 
+  /** One chip per zone: the line's colour, name and current temperature. */
+  private renderLegend(row: Row) {
+    const { zone } = row;
+    const focused = this.focused === zone.zoneId;
+    return html`<button
+      type="button"
+      role="listitem"
+      class="chip ${focused ? "focused" : ""} ${this.focused && !focused ? "muted" : ""}"
+      style=${`--c: ${row.color}`}
+      aria-pressed=${focused ? "true" : "false"}
+      @click=${() => (this.focused = focused ? undefined : zone.zoneId)}
+    >
+      <span class="dot"></span>
+      <span class="cname">${zone.name}</span>
+      <span class="ctemp">${zone.current !== undefined ? formatTemp(zone.current, this.hass) : "–"}</span>
+      ${zone.heating ? html`<ha-icon class="cflame" icon="mdi:fire"></ha-icon>` : nothing}
+    </button>`;
+  }
+
   private renderRow(row: Row) {
     const hass = this.hass!;
     const { zone } = row;
@@ -583,6 +609,51 @@ export class LunaOverviewCard extends LitElement {
         outline: 2px solid var(--primary-color);
         outline-offset: 2px;
         border-radius: 6px;
+      }
+
+      /* legend (show_zones: false) */
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 10px;
+      }
+      .chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 30px;
+        padding: 0 11px 0 9px;
+        border: none;
+        border-radius: 15px;
+        cursor: pointer;
+        background: var(--luna-soft);
+        font-size: 13px;
+        transition: opacity 0.15s, background 0.15s;
+      }
+      .chip.focused {
+        background: color-mix(in srgb, var(--c) 22%, transparent);
+      }
+      .chip.muted {
+        opacity: 0.5;
+      }
+      .chip .dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: var(--c);
+      }
+      .chip .cname {
+        font-weight: 600;
+        color: var(--primary-text-color);
+      }
+      .chip .ctemp {
+        color: var(--secondary-text-color);
+        font-variant-numeric: tabular-nums;
+      }
+      .chip .cflame {
+        --mdc-icon-size: 14px;
+        color: ${unsafeCSS(LUNA.heat)};
       }
 
       /* header */
